@@ -1,292 +1,186 @@
 #include "controller/config/general.hpp"
+#include "shared/global.hpp"
+#include "shared/media_paths.hpp"
+#include "ui/view_stack.hpp"
+#include "view/carrousel.hpp"
 
-General::General(BaseObjectType *cobject, const Glib::RefPtr<Gtk::Builder> &refBuilder) : VGeneral(cobject, refBuilder)
+#include <algorithm>
+#include <cctype>
+#include <filesystem>
+#include <memory>
+
+namespace
 {
-    carga_estado_inicial();
-    v_list_configurable->signal_row_activated().connect(sigc::mem_fun(*this, &General::on_list_checked));
-    v_list_config_general->signal_row_activated().connect(sigc::mem_fun(*this, &General::on_list_activate));
+bool es_imagen_valida(const std::filesystem::path &p)
+{
+    std::string ext = p.extension().string();
+    std::transform(ext.begin(), ext.end(), ext.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return ext == ".png" || ext == ".jpg" || ext == ".jpeg" || ext == ".bmp";
+}
+} // namespace
 
-    v_btn_select_icon->signal_clicked().connect(sigc::mem_fun(*this, &General::on_button_file_clicked));
-    v_btn_select_carrousel->signal_clicked().connect(sigc::mem_fun(*this, &General::on_button_directory_clicked));
-    v_btn_file_explorer->signal_clicked().connect(sigc::mem_fun(*this, &General::on_button_file_explorer_clicked));
-    v_ety_mensaje_inicio->signal_changed().connect(sigc::mem_fun(*this, &General::on_ety_changed));
-    v_Drop_temporizador->property_selected().signal_changed().connect(sigc::mem_fun(*this, &General::on_dropdown_directory_time_selected));
+General::General(adw::Widget &parent)
+    : VGeneral(parent)
+{
+    v_switch_notifi_.signal_toggled().connect([this](bool active)
+    {
+        if (!loading_)
+            on_notifi_changed(active);
+    });
+
+    v_drop_logo_.signal_changed().connect([this](uint32_t idx)
+    {
+        if (!loading_)
+            on_logo_selected(idx);
+    });
+
+    v_ety_mensaje_inicio_.signal_changed().connect([this](const std::string &text)
+    {
+        if (!loading_)
+            on_mensaje_changed(text);
+    });
+
+    v_drop_temporizador_.signal_changed().connect([this](uint32_t idx)
+    {
+        if (!loading_)
+            on_temporizador_changed(idx);
+    });
+
+    v_row_pin_.signal_clicked().connect([]()
+    {
+        if (Global::Widget::v_main_stack)
+            Global::Widget::v_main_stack->set_visible_child("7");
+    });
+
+    v_row_reboot_.signal_clicked().connect([this]() { on_click_reboot(); });
+    v_row_shutdown_.signal_clicked().connect([this]() { on_click_shutdown(); });
+    v_row_factory_.signal_clicked().connect([this]() { on_rest_app(); });
+
+    carga_estado_inicial();
 }
 
-General::~General()
+std::vector<std::string> General::listar_imagenes(const std::string &dir)
 {
+    std::vector<std::string> res;
+    std::error_code ec;
+    std::filesystem::create_directories(dir, ec);
+
+    for (const auto &entry : std::filesystem::directory_iterator(dir, ec))
+    {
+        if (entry.is_regular_file() && es_imagen_valida(entry.path()))
+            res.push_back(entry.path().string());
+    }
+    std::sort(res.begin(), res.end());
+    return res;
 }
 
 void General::carga_estado_inicial()
 {
+    loading_ = true;
     auto db = std::make_unique<Configuracion>();
     auto db_general = db->get_conf_data(5, 9);
 
-    v_check_config_notifi->set_active(db_general->get_item(0)->m_valor == "1");
-    v_lbl_path_icon->set_text(db_general->get_item(1)->m_valor);
-    v_ety_mensaje_inicio->set_text(db_general->get_item(2)->m_valor);
-    v_lbl_path_carrousel->set_text(db_general->get_item(3)->m_valor);
-    v_Drop_temporizador->set_selected(std::stoi(db_general->get_item(4)->m_valor));
+    std::string logo_guardado;
+    if (db_general.size() >= 5)
+    {
+        v_switch_notifi_.set_active(db_general[0]->m_valor == "1");
+        logo_guardado = db_general[1]->m_valor;
+        v_ety_mensaje_inicio_.set_text(db_general[2]->m_valor);
+
+        // Asegura que la ruta del carrusel en BD apunte a la carpeta administrada
+        if (db_general[3]->m_valor != Maxi::Paths::kCarrouselDir)
+        {
+            db->update_conf(MConfiguracion::create(8, "Ruta Carrusel", Maxi::Paths::kCarrouselDir));
+        }
+
+        int idx = 0;
+        try
+        {
+            idx = std::stoi(db_general[4]->m_valor);
+        }
+        catch (...)
+        {
+            idx = 0;
+        }
+        v_drop_temporizador_.set_selected(static_cast<uint32_t>(idx));
+    }
+
+    // Poblar selector de logos solo con los archivos en kLogosDir
+    logo_files_ = listar_imagenes(Maxi::Paths::kLogosDir);
+    std::vector<std::string> nombres;
+    nombres.reserve(logo_files_.size());
+
+    uint32_t selected_logo = 0; // 0 = Predeterminado
+    for (size_t i = 0; i < logo_files_.size(); ++i)
+    {
+        nombres.push_back(std::filesystem::path(logo_files_[i]).filename().string());
+        if (logo_files_[i] == logo_guardado)
+            selected_logo = static_cast<uint32_t>(i + 1);
+    }
+    set_logo_options(nombres, selected_logo);
+
+    // Mostrar conteo real de imágenes en el carrusel
+    set_carrousel_count(listar_imagenes(Maxi::Paths::kCarrouselDir).size());
+
+    loading_ = false;
 }
 
-void General::on_button_file_explorer_clicked()
+void General::on_notifi_changed(bool active)
 {
-    auto path = Glib::get_user_special_dir(Glib::UserDirectory::PICTURES);
-    auto cmd = "xdg-open " + path + " &";
-    Global::System::exec(cmd.c_str());
+    auto db = std::make_unique<Configuracion>();
+    db->update_conf(MConfiguracion::create(5, "Mostrar Notificacion", active ? "1" : "0"));
 }
 
-void General::on_list_activate(Gtk::ListBoxRow *row)
+void General::on_logo_selected(uint32_t selected)
 {
-    switch (row->get_index())
-    {
-    case 0:
-    {
-        // llamar vista para establecer un nuevo nip
-        Global::Widget::v_main_stack->set_visible_child("7");
-        break;
-    }
-    case 1:
-    {
-        // reiniciar
-        on_click_reboot();
-        break;
-    }
-    case 2:
-    {
-        // apagar
-        on_click_shutdown();
-        break;
-    }
-    case 3:
-    {
-        // restablecer de fabrica
-        on_rest_app();
-        break;
-    }
-    default:
-        break;
-    }
-}
-
-void General::on_list_checked(Gtk::ListBoxRow *row)
-{
-    if (row->get_index() == 0)
-        if (v_check_config_notifi->get_active())
-            v_check_config_notifi->set_active(false);
-        else
-            v_check_config_notifi->set_active();
+    std::string ruta;
+    if (selected > 0 && selected <= logo_files_.size())
+        ruta = logo_files_[selected - 1];
 
     auto db = std::make_unique<Configuracion>();
-    auto check = MConfiguracion::create(5, "Mostrar Notificacion", std::to_string(v_check_config_notifi->get_active()));
-    db->update_conf(check);
+    db->update_conf(MConfiguracion::create(6, "Ruta logo inicio", ruta));
+}
+
+void General::on_mensaje_changed(const std::string &msg)
+{
+    auto db = std::make_unique<Configuracion>();
+    db->update_conf(MConfiguracion::create(7, "Mensaje Inicio", msg));
+}
+
+void General::on_temporizador_changed(uint32_t selected)
+{
+    auto db = std::make_unique<Configuracion>();
+    db->update_conf(MConfiguracion::create(9, "Tiempo Carrusel", std::to_string(selected)));
+    if (Global::Widget::v_carrousel)
+        Global::Widget::v_carrousel->init();
 }
 
 void General::on_click_reboot()
 {
-    v_dialog.reset(new Gtk::MessageDialog(*Global::Widget::v_main_window, "Reinicio", false, Gtk::MessageType::QUESTION, Gtk::ButtonsType::CANCEL, true));
-    v_dialog->add_button("Reiniciar", Gtk::ResponseType::OK)->add_css_class({"warning"});
-    v_dialog->set_secondary_text("¿Desea reinicia el dispositivo?");
-
-    v_dialog->signal_response().connect([this](int response)
+    mostrar_confirmacion("Reinicio", "¿Desea reiniciar el dispositivo?", "Reiniciar", true, []()
     {
-        if(Gtk::ResponseType::OK == response)
-            Global::System::exec("systemctl reboot");
-
-        v_dialog->close(); 
+        Global::System::exec("systemctl reboot");
     });
-
-    v_dialog->show();
 }
+
 void General::on_click_shutdown()
 {
-    v_dialog.reset(new Gtk::MessageDialog(*Global::Widget::v_main_window, "Apagar", false, Gtk::MessageType::QUESTION, Gtk::ButtonsType::CANCEL, true));
-    v_dialog->add_button("Apagar", Gtk::ResponseType::OK)->add_css_class({"warning"});
-    v_dialog->set_secondary_text("¿Desea Apagar el dispositivo?");
-    v_dialog->signal_response().connect([this](int response)
+    mostrar_confirmacion("Apagar", "¿Desea apagar el dispositivo?", "Apagar", true, []()
     {
-        if(Gtk::ResponseType::OK == response)
-            Global::System::exec("shutdown -h 0");
-
-        v_dialog->close(); 
+        Global::System::exec("shutdown -h 0");
     });
-
-    v_dialog->show();
 }
 
 void General::on_rest_app()
 {
-    v_dialog.reset(new Gtk::MessageDialog(*Global::Widget::v_main_window, "Reinicio de Fabrica", false, Gtk::MessageType::QUESTION, Gtk::ButtonsType::CANCEL, true));
-    auto btn = v_dialog->add_button("Continuar", Gtk::ResponseType::OK);
-    btn->add_css_class({"destructive-action"});
-    btn->set_sensitive(false);
-    v_dialog->set_secondary_text("Esto eliminara toda configuración y datos guardados.\n"
-                                 "¿Desea continuar?");
-
-    auto chkb = Gtk::manage(new Gtk::CheckButton("Estoy consiente de la perdida completa de los datos del dispositivo."));
-    v_dialog->get_content_area()->append(*chkb);
-
-    chkb->signal_toggled().connect([btn, chkb](){ btn->set_sensitive(chkb->get_active()); });
-
-    v_dialog->signal_response().connect([this](int response)
-    {
-        if(Gtk::ResponseType::OK == response)
-            Global::System::exec("rm $HOME/data.db; rm /opt/maxi/data.db && systemctl restart");
-
-        v_dialog->close(); 
-    });
-
-    v_dialog->show();
-}
-
-void General::on_button_image_clicked()
-{
-    auto dialog = new Gtk::FileChooserDialog(*Global::Widget::v_main_window,
-                                             type ? "Escoge un Directorio" :  "Escoge una Imágen",
-                                             type ? Gtk::FileChooser::Action::SELECT_FOLDER : Gtk::FileChooser::Action::OPEN,
-                                             true);
-
-    dialog->set_modal(true);
-    dialog->set_default_size(10, 10);
-
-    dialog->signal_response().connect(sigc::bind(sigc::mem_fun(*this, &General::on_file_dialog_response), dialog));
-
-    dialog->add_button("_Cancelar", Gtk::ResponseType::CANCEL);
-    dialog->add_button("_Abrir", Gtk::ResponseType::OK);
-
-    if(type)
-    {
-        auto filter_images = Gtk::FileFilter::create();
-        filter_images->set_name("Image files");
-        filter_images->add_mime_type("image/*");
-        dialog->add_filter(filter_images);
-        dialog->set_filter(filter_images);
-    }
-    
-
-    auto path = Glib::get_user_special_dir(Glib::UserDirectory::PICTURES);
-    auto doc = Gio::File::create_for_path(path);
-    dialog->set_current_folder(doc);
-
-    dialog->show();
-}
-void General::on_button_directory_clicked()
-{
-    type = true;
-    on_button_image_clicked();
-}
-void General::on_button_file_clicked()
-{
-    type = false;
-    on_button_image_clicked();
-}
-
-void General::on_dropdown_directory_time_selected()
-{
-    auto db = std::make_unique<Configuracion>();
-    auto data = MConfiguracion::create(9, "Tiempo Carrusel", std::to_string(v_Drop_temporizador->get_selected()));
-    db->update_conf(data);
-    
-    obtener_tiempo_carrousel();
-    init_carrousel();
-}
-
-void General::init_carrousel(){
-    using namespace Global::Widget;
-    v_carrousel->clear_pages();
-    // tngo que meter las imagenes en el carrousel std::vector<Gtk::Image*>
-    std::vector<Gtk::Image *> vec_imgs;
-    for (auto &&i : listar_contenido(v_lbl_path_carrousel->get_text()))
-    {
-        auto img = Gtk::manage(new Gtk::Image());
-        img->set(i);
-        vec_imgs.push_back(img);
-    }
-    v_carrousel->set_image_pages(vec_imgs);
-    v_carrousel->property_miliseconds_move() = 0;
-    v_carrousel->init_imgs();
-    obtener_tiempo_carrousel();
-}
-
-void General::obtener_tiempo_carrousel()
-{
-    using namespace Global::Widget;
-    size_t millis = 0;
-    switch (v_Drop_temporizador->get_selected())
-    {
-        
-        case 0: default_home = "0"; break;
-        case 1: millis = 5000; default_home = "10"; break;
-        case 2: millis = 10000; default_home = "10"; break;
-        case 3: millis = 15000; default_home = "10"; break;
-        case 4: millis = 30000; default_home = "10"; break;
-        case 5: millis = 60000; default_home = "10"; break;
-        default: default_home = "10"; break;
-    }
-
-    v_carrousel->property_miliseconds_move() = millis;
-}
-
-std::vector<std::string> General::listar_contenido(const std::string &ruta_carpeta)
-{
-    std::vector<std::string> archivos;
-    try
-    {
-        for (const auto & entry : std::filesystem::directory_iterator(ruta_carpeta))
+    mostrar_confirmacion(
+        "Reinicio de Fábrica",
+        "Esto eliminará toda configuración y datos guardados.\n¿Desea continuar?",
+        "Restablecer",
+        true,
+        []()
         {
-            if(entry.is_regular_file())
-                archivos.push_back(entry.path().string());
-        }
-    }
-    catch (const std::filesystem::filesystem_error& e)
-    {
-        CROW_LOG_ERROR << "Error al acceder al directorio: " << e.what();
-    }
-    return archivos;
-}
-
-void General::on_file_dialog_response(int response_id, Gtk::FileChooserDialog *dialog)
-{
-    switch (response_id)
-    {
-        case Gtk::ResponseType::OK:
-        {
-            CROW_LOG_INFO << "Open clicked.";
-            auto filename = dialog->get_file()->get_path();
-
-            auto db = std::make_unique<Configuracion>();
-            Glib::RefPtr<MConfiguracion> data;
-            if(not type)
-            {
-                data = MConfiguracion::create(6, "Ruta logo incio", filename);
-                v_lbl_path_icon->set_text(filename);
-            }
-            else
-            {
-                data = MConfiguracion::create(8, "Ruta Carrusel", filename);
-                v_lbl_path_carrousel->set_text(filename);
-            }
-            db->update_conf(data);
-
-            break;
-        }
-        case Gtk::ResponseType::CANCEL:
-        {
-            CROW_LOG_INFO << "Cancel clicked.";
-            break;
-        }
-        default:
-        {
-            CROW_LOG_INFO << "Unexpected button clicked.";
-            break;
-        }
-    }
-    delete dialog;
-}
-
-void General::on_ety_changed()
-{
-    auto db = std::make_unique<Configuracion>();
-    auto data = MConfiguracion::create(7, "Mensaje Inicio", v_ety_mensaje_inicio->get_text());
-    db->update_conf(data);
+            Global::System::exec("rm -f $HOME/data.db /opt/maxi/data.db && systemctl restart");
+        });
 }

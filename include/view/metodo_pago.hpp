@@ -1,25 +1,31 @@
 #pragma once
-#include <gtkmm.h>
 
-class VMetodoPago : public Gtk::Box
+#include "adw_lvgl.h"
+
+#include <cstdint>
+#include <string>
+
+class VMetodoPago
 {
-protected:
-    Gtk::Button *v_btn_cash;
-    Gtk::Button *v_btn_card;
-    Gtk::Button *v_btn_deferred;
-    Gtk::Button *v_btn_cancela;
-
-    std::unique_ptr<Gtk::MessageDialog> v_dialog;
-
-private:
-    Glib::RefPtr<Gtk::Builder> m_builder;
-
 public:
-    VMetodoPago(BaseObjectType *cobject, const Glib::RefPtr<Gtk::Builder> &refBuilder);
-    ~VMetodoPago();
-};
+    explicit VMetodoPago(adw::Widget &parent);
+    virtual ~VMetodoPago() = default;
 
-namespace View
-{
-    extern const char *ui_metodo_pago;
-}
+    VMetodoPago(const VMetodoPago &) = delete;
+    VMetodoPago &operator=(const VMetodoPago &) = delete;
+
+    adw::Widget &root() { return root_; }
+
+protected:
+    void set_resumen(int64_t total, int64_t restante);
+    void set_deferred_visible(bool visible);
+
+    adw::Box root_;
+    adw::HeaderBar header_;
+    adw::Label v_lbl_total_;
+    adw::Label v_lbl_restante_;
+    adw::Button v_btn_cash_;
+    adw::Button v_btn_card_;
+    adw::Button v_btn_deferred_;
+    adw::Button v_btn_cancela_;
+};

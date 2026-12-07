@@ -1,29 +1,65 @@
-#include "cloud.h"
+#include "controller/cloud/cloud.h"
+#include "shared/json.hpp"
+
+#include <chrono>
+#include <cstdint>
+#include <cstdio>
+#include <iostream>
+#include <random>
+#include <thread>
+
+namespace
+{
+std::string generar_uuid_v4()
+{
+    static thread_local std::mt19937_64 rng{std::random_device{}()};
+    uint64_t a = rng();
+    uint64_t b = rng();
+
+    a = (a & 0xFFFFFFFFFFFF0FFFULL) | 0x0000000000004000ULL;
+    b = (b & 0x3FFFFFFFFFFFFFFFULL) | 0x8000000000000000ULL;
+
+    char buf[37];
+    std::snprintf(
+        buf, sizeof(buf),
+        "%08x-%04x-%04x-%04x-%012llx",
+        static_cast<uint32_t>(a >> 32),
+        static_cast<uint16_t>((a >> 16) & 0xFFFF),
+        static_cast<uint16_t>(a & 0xFFFF),
+        static_cast<uint16_t>(b >> 48),
+        static_cast<unsigned long long>(b & 0x0000FFFFFFFFFFFFULL));
+    return std::string(buf);
+}
+} // namespace
 
 Cloud::Cloud()
 {
     poll_status_pair.store(false);
 }
 
-Cloud::~Cloud()
+Cloud::~Cloud() = default;
+
+Json Cloud::json_cloud(const std::shared_ptr<MLog> &t_log, const std::string &device_uuid)
 {
-}
+    (void)device_uuid;
+    Json data = Json::object();
 
-crow::json::wvalue Cloud::json_cloud(Glib::RefPtr<MLog> t_log, const std::string &device_uuid)
-{
-    crow::json::wvalue data;
+    if (!t_log)
+        return data;
 
-    data["logData"]["uuidCloud"] = t_log->m_uuid_cloud.raw();
-    data["logData"]["localId"] = t_log->m_id;
-    data["logData"]["idUserLocal"] = t_log->m_id_user; // Ajustado al nombre de Prisma
-    data["logData"]["tipo"] = t_log->m_tipo.raw();
-    data["logData"]["descripcion"] = t_log->m_descripcion.raw();
-    data["logData"]["ingreso"] = t_log->m_ingreso;
-    data["logData"]["cambio"] = t_log->m_cambio;
-    data["logData"]["total"] = t_log->m_total;
-    data["logData"]["estatus"] = t_log->m_estatus.raw();
-    data["logData"]["fecha"] = t_log->m_fecha.format_iso8601().raw();
+    Json log_data = Json::object();
+    log_data.set("uuidCloud", t_log->m_uuid_cloud)
+            .set("localId", t_log->m_id)
+            .set("idUserLocal", t_log->m_id_user)
+            .set("tipo", t_log->m_tipo)
+            .set("descripcion", t_log->m_descripcion)
+            .set("ingreso", t_log->m_ingreso)
+            .set("cambio", t_log->m_cambio)
+            .set("total", t_log->m_total)
+            .set("estatus", t_log->m_estatus)
+            .set("fecha", t_log->m_fecha.format_iso8601());
 
+    data.set("logData", std::move(log_data));
     return data;
 }
 
@@ -43,22 +79,32 @@ void Cloud::marcar_como_sincronizado(size_t id_log, const std::string &uuid_clou
         id_log);
 }
 
-void Cloud::sincronizar_con_nube_async(Glib::RefPtr<MLog> t_log)
+void Cloud::sincronizar_con_nube_async(const std::shared_ptr<MLog> &t_log)
 {
+    if (!t_log)
+        return;
+
     auto &database = Database::getInstance();
 
     auto config_url = database.sqlite3->command("SELECT valor FROM configuracion WHERE id = 101");
     auto config_key = database.sqlite3->command("SELECT valor FROM configuracion WHERE id = 102");
     auto config_uuid = database.sqlite3->command("SELECT valor FROM configuracion WHERE id = 103");
 
-    if (!config_url || config_url->empty())
+    if (!config_url || !config_url->contains("valor") || config_url->at("valor").empty() ||
+        !config_key || !config_key->contains("valor") || config_key->at("valor").empty() ||
+        !config_uuid || !config_uuid->contains("valor") || config_uuid->at("valor").empty())
+    {
         return;
+    }
 
     std::string server_url = config_url->at("valor")[0];
     std::string api_key = config_key->at("valor")[0];
     std::string device_uuid = config_uuid->at("valor")[0];
 
-    crow::json::wvalue payload = json_cloud(t_log, device_uuid);
+    if (server_url.empty() || api_key.empty())
+        return;
+
+    Json payload = json_cloud(t_log, device_uuid);
 
     auto request_async = cpr::PostAsync(
         cpr::Url{server_url + "/api/logs"},
@@ -68,7 +114,7 @@ void Cloud::sincronizar_con_nube_async(Glib::RefPtr<MLog> t_log)
         cpr::Body{payload.dump()},
         cpr::Timeout{3000});
 
-    std::thread([async = std::move(request_async), id = t_log->m_id, uuid = t_log->m_uuid_cloud.raw()]() mutable
+    std::thread([async = std::move(request_async), id = t_log->m_id, uuid = t_log->m_uuid_cloud]() mutable
     {
         auto r = async.get();
         if (r.status_code == 200 || r.status_code == 201)
@@ -76,33 +122,32 @@ void Cloud::sincronizar_con_nube_async(Glib::RefPtr<MLog> t_log)
     }).detach();
 }
 
-#include <thread>
-#include <chrono>
-
 bool iniciar_vinculacion_qr(const std::string &server_url, std::function<void(std::string, std::string)> on_qr_ready)
 {
     auto &database = Database::getInstance();
 
     auto config_key = database.sqlite3->command("SELECT valor FROM configuracion WHERE id = 102");
-    if (config_key && !config_key->at("valor").empty() && !config_key->at("valor")[0].empty())
+    if (config_key && config_key->contains("valor") && !config_key->at("valor").empty() && !config_key->at("valor")[0].empty())
     {
-        g_message("El cajero ya se encuentra vinculado.");
+        std::cout << "[INFO] El cajero ya se encuentra vinculado.\n";
         return true;
     }
 
     auto config_uuid = database.sqlite3->command("SELECT valor FROM configuracion WHERE id = 103");
     std::string device_uuid;
 
-    if (config_uuid && !config_uuid->at("valor").empty() && !config_uuid->at("valor")[0].empty())
+    if (config_uuid && config_uuid->contains("valor") && !config_uuid->at("valor").empty() && !config_uuid->at("valor")[0].empty())
+    {
         device_uuid = config_uuid->at("valor")[0];
+    }
     else
     {
-        device_uuid = "CAJERO-" + std::string(std::unique_ptr<gchar, void (*)(gpointer)>(g_uuid_string_random(), g_free).get());
+        device_uuid = "CAJERO-" + generar_uuid_v4();
         database.sqlite3->command("UPDATE configuracion SET valor = ? WHERE id = 103", device_uuid.c_str());
     }
 
-    crow::json::wvalue payload;
-    payload["uuid"] = device_uuid;
+    Json payload = Json::object();
+    payload.set("uuid", device_uuid);
 
     auto response = cpr::Post(
         cpr::Url{server_url + "/api/devices/init-pair"},
@@ -112,26 +157,37 @@ bool iniciar_vinculacion_qr(const std::string &server_url, std::function<void(st
 
     if (response.status_code != 200 && response.status_code != 201)
     {
-        g_warning("Error al iniciar vinculación  (%d): %s", response.status_code, response.text.c_str());
+        std::cerr << "[WARN] Error al iniciar vinculacion (" << response.status_code << "): " << response.text << '\n';
         return false;
     }
 
-    std::lock_guard<std::mutex> lock(Cloud::cloud_mutex);
-    auto json_res = crow::json::load(response.text);
-    Cloud::pairing_code = json_res["pairingCode"].s();
-    Cloud::qr_url = json_res["qrUrl"].s();
+    Json json_res = Json::parse(response.text);
+    if (!json_res.is_object())
+    {
+        std::cerr << "[WARN] Respuesta JSON invalida en init-pair.\n";
+        return false;
+    }
 
-    std::cout << "\n=======================================================" << std::endl;
-    std::cout << " CÓDIGO DE VINCULACIÓN: " << Cloud::pairing_code << std::endl;
-    std::cout << " Escanea o ingresa este enlace en el Dashboard Web:" << std::endl;
-    std::cout << " " << Cloud::qr_url << std::endl;
-    std::cout << "=======================================================\n"
+    std::string local_pairing_code = json_res.get_string("pairingCode");
+    std::string local_qr_url = json_res.get_string("qrUrl");
+
+    {
+        std::lock_guard<std::mutex> lock(Cloud::cloud_mutex);
+        Cloud::pairing_code = local_pairing_code;
+        Cloud::qr_url = local_qr_url;
+    }
+
+    std::cout << "\n=======================================================\n"
+              << " CODIGO DE VINCULACION: " << local_pairing_code << "\n"
+              << " Escanea o ingresa este enlace en el Dashboard Web:\n"
+              << " " << local_qr_url << "\n"
+              << "=======================================================\n"
               << std::endl;
 
     if (on_qr_ready)
-        on_qr_ready(Cloud::qr_url, Cloud::pairing_code);
+        on_qr_ready(local_qr_url, local_pairing_code);
 
-    g_message("Esperando confirmación desde la Web...");
+    std::cout << "[INFO] Esperando confirmacion desde la Web...\n";
     while (Cloud::poll_status_pair.load())
     {
         for (int i = 0; i < 30; ++i)
@@ -145,28 +201,31 @@ bool iniciar_vinculacion_qr(const std::string &server_url, std::function<void(st
             return false;
 
         auto poll_res = cpr::Get(
-            cpr::Url{server_url + "/api/devices/pair-status/" + Cloud::pairing_code},
+            cpr::Url{server_url + "/api/devices/pair-status/" + local_pairing_code},
             cpr::Timeout{3000});
 
         if (poll_res.status_code == 200)
         {
-            auto poll_json = crow::json::load(poll_res.text);
-            std::string status = poll_json["status"].s();
+            Json poll_json = Json::parse(poll_res.text);
+            if (!poll_json.is_object())
+                continue;
+
+            std::string status = poll_json.get_string("status");
 
             if (status == "CLAIMED")
             {
-                std::string api_key = poll_json["apiKey"].s();
+                std::string api_key = poll_json.get_string("apiKey");
 
                 database.sqlite3->command("UPDATE configuracion SET valor = ? WHERE id = 101", server_url.c_str());
                 database.sqlite3->command("UPDATE configuracion SET valor = ? WHERE id = 102", api_key.c_str());
 
-                g_message("¡Dispositivo vinculado con éxito desde la Web!");
+                std::cout << "[INFO] Dispositivo vinculado con exito desde la Web.\n";
                 return true;
             }
             else if (status == "EXPIRED")
             {
-                g_warning("El código expiró. Reiniciando vinculación...");
-                return iniciar_vinculacion_qr(server_url);
+                std::cerr << "[WARN] El codigo expiro. Reiniciando vinculacion...\n";
+                return iniciar_vinculacion_qr(server_url, on_qr_ready);
             }
         }
     }

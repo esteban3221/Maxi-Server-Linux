@@ -30,7 +30,7 @@ void CashHub::inicializar_hardware()
         }
         else
         {
-            adw_toast_show(("No se pudo registrar validador en " + port).c_str(), 3000);
+            Global::System::showNotify("Init System", ("No se pudo registrar validador en " + port).c_str(), "dialog-error");
         }
     }
 }
@@ -56,7 +56,6 @@ void CashHub::inicializar_hardware()
         auto path = entry.path().string();
         if (path.find("/dev/ttyUSB") != std::string::npos)
         {
-            // Rust detecta si responde 16 (Monedero) o 0 (Billetero)
             int32_t ssp_sugerido = ffi::detectar_ssp_en_puerto(path);
             if (ssp_sugerido != -1)
             {
@@ -96,23 +95,19 @@ bool CashHub::intentar_registrar(const std::string &puerto, int ssp)
             if (ev.kind == ffi::EventKind::Credit && ev.device_type == ffi::DeviceType::Bill)
             {
                 std::lock_guard<std::mutex> lock(m_billetes_mutex);
-                if (m_list_billetes)
+                for (const auto &item : m_list_billetes)
                 {
-                    for (size_t i = 0; i < m_list_billetes->get_n_items(); i++)
+                    if (item && ev.value_pesos == item->m_denominacion)
                     {
-                        auto item = m_list_billetes->get_item(i);
-                        if (ev.value_pesos == item->m_denominacion)
+                        if (item->m_cant_recy < item->m_nivel_inmo_max)
                         {
-                            if (item->m_cant_recy < item->m_nivel_inmo_max)
+                            ++item->m_cant_recy;
+                            if (item->m_cant_recy >= item->m_nivel_inmo_max)
                             {
-                                ++item->m_cant_recy;
-                                if (item->m_cant_recy >= item->m_nivel_inmo_max)
-                                {
-                                    enviar_a_cashbox = true;
-                                }
+                                enviar_a_cashbox = true;
                             }
-                            break;
                         }
+                        break;
                     }
                 }
             }
@@ -149,13 +144,10 @@ std::vector<ffi::RouteRule> CashHub::rutas_default(const ValidadorUnit *val)
 
     auto m_list = LevelCash("Level_Bill").get_level_cash();
     std::unordered_map<int32_t, int32_t> max_por_denom;
-    if (m_list)
+    for (const auto &item : m_list)
     {
-        for (size_t i = 0; i < m_list->get_n_items(); i++)
-        {
-            auto item = m_list->get_item(i);
-            max_por_denom[item->m_denominacion] = item->m_nivel_inmo_max;
-        }
+        if (item)
+            max_por_denom[static_cast<int32_t>(item->m_denominacion)] = item->m_nivel_inmo_max;
     }
 
     std::vector<ffi::RouteRule> reglas;
@@ -167,7 +159,6 @@ std::vector<ffi::RouteRule> CashHub::rutas_default(const ValidadorUnit *val)
         bool es_payout = false;
         if (auto it = max_por_denom.find(lvl.value_pesos); it != max_por_denom.end())
         {
-            // Estrictamente menor (<): si ya está en el tope o el tope es 0, va a Cashbox.
             es_payout = (it->second > 0) && (lvl.stored_in_payout < it->second);
         }
         else
@@ -249,18 +240,15 @@ void CashHub::inicia_for_all(const Conf &conf, const std::map<std::string, std::
                 auto nueva_lista = LevelCash("Level_Bill").get_level_cash();
                 const auto &snapshot_level = u->property_ultimo_cash_level();
 
-                if (nueva_lista)
+                for (const auto &item : nueva_lista)
                 {
-                    for (size_t idx = 0; idx < nueva_lista->get_n_items(); idx++)
+                    if (!item) continue;
+                    for (const auto &lvl : snapshot_level)
                     {
-                        auto item = nueva_lista->get_item(idx);
-                        for (const auto &lvl : snapshot_level)
+                        if (lvl.value_pesos == item->m_denominacion)
                         {
-                            if (lvl.value_pesos == item->m_denominacion)
-                            {
-                                item->m_cant_recy = lvl.stored_in_payout;
-                                break;
-                            }
+                            item->m_cant_recy = static_cast<uint32_t>(lvl.stored_in_payout);
+                            break;
                         }
                     }
                 }
@@ -324,8 +312,6 @@ void CashHub::detiene_poll_for_all(size_t t_id)
 {
     std::lock_guard<std::mutex> lock(m_hub_mutex);
 
-    // Fase 1: capturar snapshot inicial y detener el polling en TODAS las unidades primero
-    // para cerrar la admisión lo antes posible sin dejar un validador activo mientras otro consulta niveles.
     std::vector<std::pair<ValidadorUnit *, std::vector<ffi::DenomLevel>>> snapshots_inicio;
     snapshots_inicio.reserve(unidades.size());
 
@@ -339,7 +325,6 @@ void CashHub::detiene_poll_for_all(size_t t_id)
         u->detener_polling();
     }
 
-    // Fase 2: leer niveles finales y conciliar diferencias por unidad.
     for (auto &[u, snapshot_inicio] : snapshots_inicio)
     {
         auto snapshot_fin = u->get_nivel_actual();
@@ -377,8 +362,6 @@ void CashHub::inicia_pago(size_t t_id, size_t monto_pesos, bool is_cambio)
 
     if (remanente > 0)
     {
-        // Si ya se entregó una parte en billetes, no se debe bloquear en monedas
-        // el uso de una moneda igual al remanente (ej. moneda de $10 para remanente $10).
         const bool coin_is_cambio = is_cambio && (remanente == monto_inicial);
 
         for (auto &u : unidades)

@@ -1,40 +1,32 @@
 #pragma once
-#include <gtkmm.h>
-#include <crow.h>
-#include <filesystem>
 
-#include "model/configuracion.hpp"
+#include "adw_lvgl.h"
+#include "shared/json.hpp"
 
-class VValidador : public Gtk::Box
+#include <array>
+#include <cstdint>
+#include <string>
+#include <vector>
+
+class VValidador
 {
-protected:
-    Gtk::Label *v_lbl_data [11] = {nullptr};
-    Gtk::Label *v_lbl_titulo = nullptr;
-    Gtk::DropDown *v_drop_puerto = nullptr;
-
-    Gtk::Image *v_img_validador = nullptr;
-
-    void on_show();    
-private:
-    Glib::RefPtr<Gtk::Builder> m_builder;
-    Glib::RefPtr<Gtk::StringList> m_list_puertos;
-    std::vector<Glib::ustring> puertos;
-
-    uint16_t id_conf_;
-
-    void llena_puertos();
 public:
-    VValidador(BaseObjectType *cobject, const Glib::RefPtr<Gtk::Builder> & refBuilder);
-    virtual ~VValidador();
+    VValidador(adw::Widget &parent, const std::string &titulo_inicial, uint16_t id_conf);
+    virtual ~VValidador() = default;
 
-    void set_id_conf(uint16_t id);
-    void set_data_lbl(const crow::json::rvalue &json);
+    void on_show();
     void set_data_lbl(const std::string &json);
-    void set_img(const std::string &path);
-    Glib::ustring get_puerto_seleccionado();
-};
+    void set_data_lbl(const Json &json);
+    std::string get_puerto_seleccionado() const;
 
-namespace View
-{
-   extern const char *ui_val;
-}
+private:
+    void llena_puertos();
+
+    uint16_t id_conf_ = 0;
+    bool loading_ = false;
+    std::vector<std::string> puertos_;
+
+    adw::ValueRow v_row_modelo_;
+    adw::ComboRow v_drop_puerto_;
+    std::array<adw::ValueRow, 11> v_lbl_data_;
+};

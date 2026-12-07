@@ -1,18 +1,19 @@
 #pragma once
 
-#include "core/context/validador.hpp"
-#include "model/level_cash.hpp"
-#include "model/detalle_movimiento.hpp"
-#include "shared/global.hpp"
-#include <giomm/liststore.h>
-#include <sigc++/sigc++.h>
-#include <filesystem>
-#include <utility>
-#include <memory>
-#include <vector>
-#include <string>
 #include <atomic>
+#include <filesystem>
 #include <map>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "core/context/validador.hpp"
+#include "model/detalle_movimiento.hpp"
+#include "model/level_cash.hpp"
+#include "shared/global.hpp"
+#include "shared/signal.hpp"
 
 namespace fs = std::filesystem;
 
@@ -26,11 +27,11 @@ class CashHub
 {
 private:
     std::vector<std::unique_ptr<ValidadorUnit>> unidades;
-    decltype(std::declval<LevelCash>().get_level_cash()) m_list_billetes;
+    std::vector<std::shared_ptr<MLevelCash>> m_list_billetes;
     DetalleMovimiento detalle;
 
-    sigc::signal<void(const ffi::CashEvent &)> signal_credito;
-    sigc::signal<void(const std::string &, const std::string &)> signal_hub_error;
+    Signal<const ffi::CashEvent &> signal_credito;
+    Signal<const std::string &, const std::string &> signal_hub_error;
     mutable std::mutex m_hub_mutex;
     std::mutex m_billetes_mutex;
 

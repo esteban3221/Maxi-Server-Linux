@@ -1,18 +1,23 @@
 #pragma once
+
+#include "adw_lvgl.h"
 #include "view/config/base.validador.hpp"
 
-class VDetallesValidador : public Gtk::ScrolledWindow
+#include <memory>
+
+class VDetallesValidador
 {
-private:
-    const char *ui;
-protected:
-    //VValidador *v_box_bill = nullptr, *v_box_coin = nullptr;
-    
-    Gtk::Box v_box_contenedor,v_box_header;
-    Gtk::Label v_lbl_header, v_lbl_subtitulo;
-    Gtk::Button v_btn_test_coneccion;
-    Gtk::Box v_box;
 public:
-    VDetallesValidador(/* args */);
-    ~VDetallesValidador();
+    explicit VDetallesValidador(adw::Widget &parent);
+    virtual ~VDetallesValidador() = default;
+
+    VDetallesValidador(const VDetallesValidador &) = delete;
+    VDetallesValidador &operator=(const VDetallesValidador &) = delete;
+
+    void on_show();
+
+protected:
+    adw::Button v_btn_test_coneccion_;
+    std::unique_ptr<VValidador> v_box_bill_;
+    std::unique_ptr<VValidador> v_box_coin_;
 };

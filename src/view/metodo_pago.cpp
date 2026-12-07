@@ -1,159 +1,86 @@
 #include "view/metodo_pago.hpp"
 
-VMetodoPago::VMetodoPago(BaseObjectType *cobject, const Glib::RefPtr<Gtk::Builder> &refBuilder) : m_builder{refBuilder},
-                                                                                                  Gtk::Box(cobject)
+#include <cstdio>
+
+namespace
 {
-  v_btn_cash = m_builder->get_widget<Gtk::Button>("btn_cash");
-  v_btn_card = m_builder->get_widget<Gtk::Button>("btn_card");
-  v_btn_deferred = m_builder->get_widget<Gtk::Button>("btn_deferred");
-  v_btn_cancela = m_builder->get_widget<Gtk::Button>("btn_cancela");
+std::string fmt_pesos(int64_t val)
+{
+    char buf[40];
+    std::snprintf(buf, sizeof(buf), "$%lld.00 MXN", static_cast<long long>(val));
+    return buf;
+}
+} // namespace
+
+VMetodoPago::VMetodoPago(adw::Widget &parent)
+    : root_(parent, adw::Orientation::Vertical, 0)
+    , header_(root_, "Método de Pago", false)
+{
+    root_.set_size_request(lv_pct(100), lv_pct(100));
+
+    adw::Box body(root_, adw::Orientation::Vertical, 18);
+    body.set_flex_grow(1);
+    body.set_padding(24);
+    body.set_align(LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+
+    // Banner superior de monto
+    adw::Box banner(body, adw::Orientation::Horizontal, 24);
+    banner.set_size_request(560, LV_SIZE_CONTENT);
+    banner.set_padding(18);
+    banner.set_align(LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_bg_color(banner.raw(), ADW_COLOR_FG, 0);
+    lv_obj_set_style_bg_opa(banner.raw(), ADW_OPA_CARD_BG, 0);
+    lv_obj_set_style_radius(banner.raw(), 14, 0);
+    lv_obj_set_style_border_width(banner.raw(), 1, 0);
+    lv_obj_set_style_border_color(banner.raw(), ADW_COLOR_ACCENT_TEXT, 0);
+    lv_obj_set_style_border_opa(banner.raw(), 110, 0);
+
+    adw::Box col_tot(banner, adw::Orientation::Vertical, 4);
+    lv_obj_set_width(col_tot.raw(), LV_SIZE_CONTENT);
+    col_tot.set_flex_grow(1);
+    col_tot.set_align(LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
+    adw::Label lbl_t(col_tot, "TOTAL", ADW_FONT_CAPTION);
+    lbl_t.set_color(ADW_COLOR_FG, ADW_OPA_DIM);
+    v_lbl_total_ = adw::Label(col_tot, "$0.00 MXN", ADW_FONT_TITLE_2, ADW_COLOR_FG);
+
+    adw::Box col_res(banner, adw::Orientation::Vertical, 4);
+    lv_obj_set_width(col_res.raw(), LV_SIZE_CONTENT);
+    col_res.set_flex_grow(1);
+    col_res.set_align(LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_END);
+    adw::Label lbl_r(col_res, "RESTANTE POR PAGAR", ADW_FONT_CAPTION);
+    lbl_r.set_color(ADW_COLOR_FG, ADW_OPA_DIM);
+    v_lbl_restante_ = adw::Label(col_res, "$0.00 MXN", ADW_FONT_TITLE_2, ADW_COLOR_ACCENT_TEXT);
+
+    adw::Label lbl_instr(body, "Seleccione cómo desea realizar el pago", ADW_FONT_HEADING, ADW_COLOR_FG);
+    lbl_instr.set_color(ADW_COLOR_FG, ADW_OPA_DIM);
+
+    adw::Box grid(body, adw::Orientation::Horizontal, 14);
+    grid.set_size_request(560, LV_SIZE_CONTENT);
+
+    v_btn_cash_ = adw::Button(grid, "Efectivo", adw::BtnVariant::Suggested, false);
+    v_btn_cash_.set_flex_grow(1);
+    v_btn_cash_.set_height(84);
+
+    v_btn_card_ = adw::Button(grid, "Tarjeta", adw::BtnVariant::Default, false);
+    v_btn_card_.set_flex_grow(1);
+    v_btn_card_.set_height(84);
+
+    v_btn_deferred_ = adw::Button(grid, "Pago Mixto", adw::BtnVariant::Warning, false);
+    v_btn_deferred_.set_flex_grow(1);
+    v_btn_deferred_.set_height(84);
+
+    // Cancelar
+    v_btn_cancela_ = adw::Button(body, "Cancelar Transacción", adw::BtnVariant::Destructive, false);
+    v_btn_cancela_.set_size_request(280, 48);
 }
 
-VMetodoPago::~VMetodoPago()
+void VMetodoPago::set_resumen(int64_t total, int64_t restante)
 {
+    v_lbl_total_.set_text(fmt_pesos(total));
+    v_lbl_restante_.set_text(fmt_pesos(restante));
 }
 
-namespace View
+void VMetodoPago::set_deferred_visible(bool visible)
 {
-  const char *ui_metodo_pago = R"(
-    <?xml version='1.0' encoding='UTF-8'?>
-<!-- Created with Cambalache 1.0.2 -->
-<interface>
-  <!-- interface-name metodo_pago.ui -->
-  <requires lib="gtk" version="4.0"/>
-  <object class="GtkBox" id="PaymentView">
-    <property name="halign">center</property>
-    <property name="margin-bottom">15</property>
-    <property name="margin-end">15</property>
-    <property name="margin-start">15</property>
-    <property name="margin-top">15</property>
-    <property name="orientation">vertical</property>
-    <property name="spacing">24</property>
-    <property name="valign">center</property>
-    <child>
-      <object class="GtkBox">
-        <property name="spacing">15</property>
-        <child>
-          <object class="GtkButton" id="btn_cancela">
-            <property name="icon-name">cancel-operation-symbolic</property>
-            <style>
-              <class name="circular"/>
-              <class name="destructive-action"/>
-            </style>
-          </object>
-        </child>
-        <child>
-          <object class="GtkLabel">
-            <property name="label">Seleccione el método de pago</property>
-            <style>
-              <class name="title-1"/>
-            </style>
-          </object>
-        </child>
-      </object>
-    </child>
-    <child>
-      <object class="GtkGrid">
-        <property name="column-homogeneous">true</property>
-        <property name="column-spacing">12</property>
-        <property name="halign">center</property>
-        <property name="row-homogeneous">true</property>
-        <property name="row-spacing">12</property>
-        <child>
-          <object class="GtkButton" id="btn_cash">
-            <child>
-              <object class="GtkBox">
-                <property name="margin-bottom">20</property>
-                <property name="margin-top">20</property>
-                <property name="orientation">vertical</property>
-                <property name="spacing">8</property>
-                <child>
-                  <object class="GtkImage">
-                    <property name="icon-name">money-symbolic</property>
-                    <property name="pixel-size">32</property>
-                  </object>
-                </child>
-                <child>
-                  <object class="GtkLabel">
-                    <property name="label">Efectivo</property>
-                  </object>
-                </child>
-              </object>
-            </child>
-            <style>
-              <class name="flat"/>
-            </style>
-            <layout>
-              <property name="column">0</property>
-              <property name="row">0</property>
-            </layout>
-          </object>
-        </child>
-        <child>
-          <object class="GtkButton" id="btn_card">
-            <child>
-              <object class="GtkBox">
-                <property name="margin-bottom">20</property>
-                <property name="margin-top">20</property>
-                <property name="orientation">vertical</property>
-                <property name="spacing">8</property>
-                <child>
-                  <object class="GtkImage">
-                    <property name="icon-name">phonelink-ring-symbolic</property>
-                    <property name="pixel-size">32</property>
-                  </object>
-                </child>
-                <child>
-                  <object class="GtkLabel">
-                    <property name="label">Tarjeta</property>
-                  </object>
-                </child>
-              </object>
-            </child>
-            <style>
-              <class name="flat"/>
-            </style>
-            <layout>
-              <property name="column">1</property>
-              <property name="row">0</property>
-            </layout>
-          </object>
-        </child>
-        <child>
-          <object class="GtkButton" id="btn_deferred">
-            <child>
-              <object class="GtkBox">
-                <property name="halign">center</property>
-                <property name="margin-bottom">15</property>
-                <property name="margin-top">15</property>
-                <property name="orientation">horizontal</property>
-                <property name="spacing">16</property>
-                <child>
-                  <object class="GtkImage">
-                    <property name="icon-name">emoji-symbols-symbolic</property>
-                    <property name="pixel-size">32</property>
-                  </object>
-                </child>
-                <child>
-                  <object class="GtkLabel">
-                    <property name="label">Diferir Pago</property>
-                  </object>
-                </child>
-              </object>
-            </child>
-            <style>
-              <class name="flat"/>
-            </style>
-            <layout>
-              <property name="column">0</property>
-              <property name="column-span">2</property>
-              <property name="row">1</property>
-            </layout>
-          </object>
-        </child>
-      </object>
-    </child>
-  </object>
-</interface>
-    )";
+    lv_obj_set_hidden(v_btn_deferred_.raw(), !visible);
 }

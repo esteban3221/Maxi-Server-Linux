@@ -1,27 +1,14 @@
 #include "view/config/qr_cloud.hpp"
 
-VQrCloud::VQrCloud(BaseObjectType *cobject, const Glib::RefPtr<Gtk::Builder> &refBuilder)
-    : Gtk::Box(cobject), m_builder(refBuilder)
+VQrCloud::VQrCloud(adw::Widget &parent)
+    : split_(parent, adw::Orientation::Horizontal, 18)
 {
-    this->v_picture_qr = m_builder->get_widget<Gtk::Picture>("v_picture");
-    this->v_label_uuid = m_builder->get_widget<Gtk::Label>("v_label_uuid");
-    this->v_label_pin = m_builder->get_widget<Gtk::Label>("v_label_pin");
-    this->v_label_status = m_builder->get_widget<Gtk::Label>("v_label_status");
-    this->v_dropdown_canal = m_builder->get_widget<Gtk::DropDown>("v_dropdown_canal");
-}
+    split_.set_size_request(lv_pct(100), lv_pct(100));
+    split_.set_flex_grow(1);
+    split_.set_padding(18);
 
-VQrCloud::~VQrCloud()
-{
-}
-
-void VQrCloud::draw_rounded_rect(const Cairo::RefPtr<Cairo::Context> &cr, double x, double y, double width, double height, double radius)
-{
-    cr->begin_new_sub_path();
-    cr->arc(x + width - radius, y + radius, radius, -M_PI / 2, 0);
-    cr->arc(x + width - radius, y + height - radius, radius, 0, M_PI / 2);
-    cr->arc(x + radius, y + height - radius, radius, M_PI / 2, M_PI);
-    cr->arc(x + radius, y + radius, radius, M_PI, 3 * M_PI / 2);
-    cr->close_path();
+    build_left_qr_panel();
+    build_right_info_panel();
 }
 
 void VQrCloud::actualizar_qr(const std::string &url)
@@ -29,300 +16,164 @@ void VQrCloud::actualizar_qr(const std::string &url)
     if (url.empty())
         return;
 
-    auto texture = crear_qr_estilizado(url, 15);
-    if (texture)
-        v_picture_qr->set_paintable(texture);
+#if defined(LV_USE_QRCODE) && LV_USE_QRCODE
+    if (qr_obj_)
+        lv_qrcode_update(qr_obj_, url.c_str(), static_cast<uint32_t>(url.size()));
+#else
+    LV_UNUSED(url);
+#endif
 }
 
-Glib::RefPtr<Gdk::Texture> VQrCloud::crear_qr_estilizado(const std::string &texto, int module_size)
+void VQrCloud::set_uuid(adw::Str uuid)
 {
-    QRcode *qr = nullptr;
-    try
-    {
-        qr = QRcode_encodeString(texto.c_str(), 0, QR_ECLEVEL_H, QR_MODE_8, 1);
-
-        if (!qr)
-        {
-            g_warning("Fallo al generar el código QR con libqrencode.");
-            return nullptr;
-        }
-
-        int qr_size = qr->width;
-        int border = 2;
-        int img_size = (qr_size + border * 2) * module_size;
-
-        auto surface = Cairo::ImageSurface::create(Cairo::Surface::Format::ARGB32, img_size, img_size);
-        auto cr = Cairo::Context::create(surface);
-
-        cr->set_source_rgba(1.0, 1.0, 1.0, 1.0);
-        draw_rounded_rect(cr, 0, 0, img_size, img_size, 20.0);
-        cr->fill();
-
-        cr->set_source_rgba(0.1, 0.14, 0.49, 1.0);
-
-        for (int y = 0; y < qr_size; ++y)
-        {
-            for (int x = 0; x < qr_size; ++x)
-            {
-                bool is_dark = (qr->data[y * qr_size + x] & 1) == 1;
-
-                if (is_dark)
-                {
-                    double px = (x + border) * module_size;
-                    double py = (y + border) * module_size;
-
-                    bool is_finder = (x < 7 && y < 7) ||            // Esquina superior izquierda
-                                     (x >= qr_size - 7 && y < 7) || // Esquina superior derecha
-                                     (x < 7 && y >= qr_size - 7);   // Esquina inferior izquierda
-
-                    if (is_finder)
-                    {
-                        cr->rectangle(px, py, module_size, module_size);
-                        cr->fill();
-                    }
-                    else
-                    {
-                        double radius = (module_size / 2.0) * 0.85;
-                        cr->arc(px + module_size / 2.0, py + module_size / 2.0, radius, 0, 2 * M_PI);
-                        cr->fill();
-                    }
-                }
-            }
-        }
-
-        surface->flush();
-        int width = surface->get_width();
-        int height = surface->get_height();
-        int stride = surface->get_stride();
-        const unsigned char *data = surface->get_data();
-
-        auto bytes = Glib::Bytes::create(data, height * stride);
-
-        QRcode_free(qr);
-
-        return Gdk::MemoryTexture::create(
-            width, height,
-            Gdk::MemoryTexture::Format::B8G8R8A8_PREMULTIPLIED,
-            bytes,
-            stride);
-    }
-    catch (const std::exception &e)
-    {
-        if (qr)
-        {
-            QRcode_free(qr);
-        }
-        g_warning("Error al generar el QR: %s", e.what());
-        return nullptr;
-    }
+    v_label_uuid_.set_value(uuid.empty() ? "Cargando..." : uuid);
 }
 
-namespace View
+void VQrCloud::set_pin(adw::Str pin)
 {
-    const char *ui_qr_cloud = R"(<?xml version="1.0" encoding="UTF-8"?>
-<interface>
-  <requires lib="gtk" version="4.0"/>
-  <object class="GtkBox" id="view_qr_cloud">
-    <property name="orientation">1</property>
-    <property name="spacing">18</property>
-    <property name="margin-start">24</property>
-    <property name="margin-end">24</property>
-    <property name="margin-top">24</property>
-    <property name="margin-bottom">24</property>
-    <child>
-      <object class="GtkLabel" id="v_label_titulo">
-        <property name="label">Maxi Cloud</property>
-        <property name="halign">1</property>
-        <style>
-          <class name="title-1"/>
-        </style>
-      </object>
-    </child>
-    <child>
-      <object class="GtkLabel" id="v_label_subtitulo">
-        <property name="label">Para tener tu Maxi Server en la nube, escanea el siguiente código QR con tu celular y sigue los pasos. Si ya tenes tu cuenta de Maxi Cloud, inicia sesión y agrega tu Maxi Server a tu cuenta.</property>
-        <property name="halign">1</property>
-        <property name="wrap">true</property>
-        <property name="max-width-chars">60</property>
-        <style>
-          <class name="dim-label"/>
-        </style>
-      </object>
-    </child>
-    <child>
-      <object class="GtkBox">
-        <property name="orientation">1</property>
-        <property name="halign">3</property>
-        <property name="vexpand">true</property>
-        <property name="margin-top">12</property>
-        <child>
-          <object class="GtkScrolledWindow" id="v_scrolled_window">
-            <property name="hscrollbar-policy">2</property>
-            <property name="vscrollbar-policy">1</property>
-            <property name="vexpand">true</property>
-            <property name="child">
-              <object class="GtkListBox" id="v_listbox">
-                <property name="valign">3</property>
-                <property name="halign">3</property>
-                <style>
-                  <class name="boxed-list"/>
-                  <class name="rich-list"/>
-                </style>
-                <child>
-                  <object class="GtkListBoxRow">
-                    <property name="activatable">false</property>
-                    <property name="child">
-                      <object class="GtkPicture" id="v_picture">
-                        <property name="width-request">200</property>
-                        <property name="height-request">200</property>
-                        <property name="margin-start">12</property>
-                        <property name="margin-end">12</property>
-                        <property name="margin-top">12</property>
-                        <property name="margin-bottom">12</property>
-                      </object>
-                    </property>
-                  </object>
-                </child>
-                <child>
-                  <object class="GtkListBoxRow">
-                    <property name="activatable">false</property>
-                    <property name="child">
-                      <object class="GtkBox">
-                        <property name="margin-start">12</property>
-                        <property name="margin-end">12</property>
-                        <property name="margin-top">12</property>
-                        <property name="margin-bottom">12</property>
-                        <child>
-                          <object class="GtkLabel">
-                            <property name="label">UUID:</property>
-                            <property name="halign">1</property>
-                            <property name="valign">3</property>
-                            <property name="xalign">0</property>
-                          </object>
-                        </child>
-                        <child>
-                          <object class="GtkLabel" id="v_label_uuid">
-                            <property name="label">Cargando...</property>
-                            <property name="hexpand">true</property>
-                            <property name="halign">2</property>
-                            <property name="valign">3</property>
-                            <property name="xalign">1</property>
-                            <style>
-                              <class name="monospace"/>
-                            </style>
-                          </object>
-                        </child>
-                      </object>
-                    </property>
-                  </object>
-                </child>
-                <child>
-                  <object class="GtkListBoxRow">
-                    <property name="activatable">false</property>
-                    <property name="child">
-                      <object class="GtkBox">
-                        <property name="margin-start">12</property>
-                        <property name="margin-end">12</property>
-                        <property name="margin-top">12</property>
-                        <property name="margin-bottom">12</property>
-                        <child>
-                          <object class="GtkLabel">
-                            <property name="label">Estado</property>
-                            <property name="halign">1</property>
-                            <property name="valign">3</property>
-                            <property name="xalign">0</property>
-                          </object>
-                        </child>
-                        <child>
-                          <object class="GtkLabel" id="v_label_status">
-                            <property name="label">Desconectado</property>
-                            <property name="hexpand">true</property>
-                            <property name="halign">2</property>
-                            <property name="valign">3</property>
-                            <property name="xalign">1</property>
-                          </object>
-                        </child>
-                      </object>
-                    </property>
-                  </object>
-                </child>
-                <child>
-                  <object class="GtkListBoxRow">
-                    <property name="activatable">false</property>
-                    <property name="child">
-                      <object class="GtkBox">
-                        <property name="margin-start">12</property>
-                        <property name="margin-end">12</property>
-                        <property name="margin-top">12</property>
-                        <property name="margin-bottom">12</property>
-                        <child>
-                          <object class="GtkLabel">
-                            <property name="label">PIN de vinculación</property>
-                            <property name="halign">1</property>
-                            <property name="valign">3</property>
-                            <property name="xalign">0</property>
-                          </object>
-                        </child>
-                        <child>
-                          <object class="GtkLabel" id="v_label_pin">
-                            <property name="label">----</property>
-                            <property name="hexpand">true</property>
-                            <property name="halign">2</property>
-                            <property name="valign">3</property>
-                            <property name="xalign">1</property>
-                            <style>
-                              <class name="heading"/>
-                            </style>
-                          </object>
-                        </child>
-                      </object>
-                    </property>
-                  </object>
-                </child>
-                <child>
-                  <object class="GtkListBoxRow">
-                    <property name="activatable">false</property>
-                    <property name="child">
-                      <object class="GtkBox">
-                        <property name="margin-start">12</property>
-                        <property name="margin-end">12</property>
-                        <property name="margin-top">12</property>
-                        <property name="margin-bottom">12</property>
-                        <property name="spacing">12</property>
-                        <child>
-                          <object class="GtkLabel">
-                            <property name="label">Canal de actualizaciones</property>
-                            <property name="halign">1</property>
-                            <property name="valign">3</property>
-                            <property name="hexpand">true</property>
-                            <property name="xalign">0</property>
-                          </object>
-                        </child>
-                        <child>
-                          <object class="GtkDropDown" id="v_dropdown_canal">
-                            <property name="valign">3</property>
-                            <property name="halign">2</property>
-                            <property name="model">
-                              <object class="GtkStringList">
-                                <items>
-                                  <item>LTS (Estable)</item>
-                                  <item>Test (Pruebas)</item>
-                                </items>
-                              </object>
-                            </property>
-                          </object>
-                        </child>
-                      </object>
-                    </property>
-                  </object>
-                </child>
-              </object>
-            </property>
-          </object>
-        </child>
-      </object>
-    </child>
-  </object>
-</interface>
-)";
+    adw::Str val = pin.empty() ? "----" : pin;
+    v_label_pin_.set_value(val);
+    lbl_pin_badge_.set_text(val);
+}
+
+void VQrCloud::set_estado(CloudStatus st, adw::Str texto_custom)
+{
+    lv_color_t col = ADW_COLOR_ERROR_TEXT;
+    const char *txt = "Desconectado";
+
+    switch (st)
+    {
+    case CloudStatus::Conectado:
+        col = ADW_COLOR_SUCCESS_TEXT;
+        txt = "Conectado";
+        break;
+    case CloudStatus::EsperandoVinculo:
+        col = ADW_COLOR_WARNING_TEXT;
+        txt = "Esperando vínculo...";
+        break;
+    case CloudStatus::Desconectado:
+    default:
+        col = ADW_COLOR_ERROR_TEXT;
+        txt = "Desconectado";
+        break;
+    }
+
+    v_label_status_.set_value(texto_custom.empty() ? txt : texto_custom.ptr);
+    v_label_status_.set_value_color(col);
+}
+
+void VQrCloud::set_canal(uint32_t idx)
+{
+    v_dropdown_canal_.set_selected(idx);
+}
+
+uint32_t VQrCloud::get_canal() const
+{
+    return v_dropdown_canal_.get_selected();
+}
+
+adw::SignalProxy<uint32_t> VQrCloud::signal_canal_changed()
+{
+    return v_dropdown_canal_.signal_changed();
+}
+
+void VQrCloud::build_left_qr_panel()
+{
+    adw::Box card(split_, adw::Orientation::Vertical, 12);
+    card.set_size_request(248, lv_pct(100));
+    card.set_align(LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    card.set_padding(16);
+    lv_obj_set_style_bg_color(card.raw(), ADW_COLOR_FG, 0);
+    lv_obj_set_style_bg_opa(card.raw(), ADW_OPA_CARD_BG, 0);
+    lv_obj_set_style_radius(card.raw(), 14, 0);
+    lv_obj_set_style_border_width(card.raw(), 1, 0);
+    lv_obj_set_style_border_color(card.raw(), ADW_COLOR_SHADE, 0);
+    lv_obj_set_style_border_opa(card.raw(), 45, 0);
+
+    constexpr int32_t kQrSize = 180;
+    lv_obj_t *quiet_zone = lv_obj_create(card.raw());
+    lv_obj_remove_style_all(quiet_zone);
+    adw_set_scrollable(quiet_zone, false);
+    lv_obj_set_size(quiet_zone, kQrSize + 24, kQrSize + 24);
+    lv_obj_set_style_bg_color(quiet_zone, lv_color_white(), 0);
+    lv_obj_set_style_bg_opa(quiet_zone, LV_OPA_COVER, 0);
+    lv_obj_set_style_radius(quiet_zone, 16, 0);
+    lv_obj_set_style_shadow_width(quiet_zone, 16, 0);
+    lv_obj_set_style_shadow_color(quiet_zone, ADW_COLOR_SHADE, 0);
+    lv_obj_set_style_shadow_opa(quiet_zone, 80, 0);
+
+#if defined(LV_USE_QRCODE) && LV_USE_QRCODE
+    qr_obj_ = lv_qrcode_create(quiet_zone);
+    lv_qrcode_set_size(qr_obj_, kQrSize);
+    lv_qrcode_set_dark_color(qr_obj_, lv_color_hex(0x1A247D));
+    lv_qrcode_set_light_color(qr_obj_, lv_color_white());
+    lv_obj_center(qr_obj_);
+#else
+    lv_obj_t *ph = lv_label_create(quiet_zone);
+    lv_label_set_text(ph, "Activar\nLV_USE_QRCODE 1\nen lv_conf.h");
+    lv_obj_set_style_text_align(ph, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_style_text_color(ph, lv_color_hex(0x1A247D), 0);
+    lv_obj_set_style_text_font(ph, ADW_FONT_CAPTION, 0);
+    lv_obj_center(ph);
+#endif
+
+    adw::Label lbl_hint(card, "Escanea con tu celular", ADW_FONT_CAPTION, ADW_COLOR_FG);
+    lbl_hint.set_color(ADW_COLOR_FG, ADW_OPA_DIM);
+
+    lv_obj_t *pin_pill = lv_obj_create(card.raw());
+    lv_obj_remove_style_all(pin_pill);
+    adw_set_scrollable(pin_pill, false);
+    lv_obj_set_size(pin_pill, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+    lv_obj_set_style_radius(pin_pill, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_bg_color(pin_pill, ADW_COLOR_ACCENT_TEXT, 0);
+    lv_obj_set_style_bg_opa(pin_pill, 28, 0);
+    lv_obj_set_style_pad_hor(pin_pill, 18, 0);
+    lv_obj_set_style_pad_ver(pin_pill, 5, 0);
+
+    adw::Widget pill_w(pin_pill);
+    lbl_pin_badge_ = adw::Label(pill_w, "----", ADW_FONT_MONO_LG, ADW_COLOR_ACCENT_TEXT);
+}
+
+void VQrCloud::build_right_info_panel()
+{
+    adw::ScrollView right_scroll(split_, 2);
+    right_scroll.set_flex_grow(1);
+    lv_obj_set_height(right_scroll.raw(), lv_pct(100));
+    lv_obj_set_style_pad_row(right_scroll.raw(), 12, 0);
+
+    adw::Label lbl_titulo(right_scroll, "Maxi Cloud", ADW_FONT_TITLE_2, ADW_COLOR_FG);
+
+    adw::Label lbl_sub(
+        right_scroll,
+        "Para tener tu Maxi Server en la nube, escanea el código QR con tu celular y sigue los pasos. "
+        "Si ya tienes cuenta de Maxi Cloud, inicia sesión y agrega este equipo.",
+        ADW_FONT_CAPTION,
+        ADW_COLOR_FG);
+    lbl_sub.set_color(ADW_COLOR_FG, ADW_OPA_DIM);
+    lbl_sub.set_hexpand(true);
+    lbl_sub.set_wrap(true);
+    lv_obj_set_style_text_line_space(lbl_sub.raw(), 3, 0);
+
+    list_info_ = adw::BoxedList(right_scroll);
+
+    v_label_uuid_ = adw::ValueRow(
+        list_info_, "UUID", "", "Cargando...",
+        ADW_COLOR_FG, ADW_FONT_MONO, true);
+
+    v_label_status_ = adw::ValueRow(
+        list_info_, "Estado", "", "Desconectado",
+        ADW_COLOR_ERROR_TEXT, ADW_FONT_HEADING, true);
+
+    v_label_pin_ = adw::ValueRow(
+        list_info_, "PIN de vinculación", "", "----",
+        ADW_COLOR_ACCENT_TEXT, ADW_FONT_MONO, true);
+
+    v_dropdown_canal_ = adw::ComboRow(
+        list_info_,
+        "Canal de actualizaciones",
+        "",
+        "LTS (Estable)\nTest (Pruebas)",
+        0,
+        false);
+    lv_obj_set_width(v_dropdown_canal_.raw(), 168);
 }

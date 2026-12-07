@@ -1,39 +1,39 @@
 #pragma once
-#include <iostream>
-#include <glibmm.h>
-#include <giomm.h>
+
+#include <cstdint>
+#include <memory>
+#include <string>
+#include <utility>
+#include <vector>
 
 #include "coneccion.hpp"
 
-class MConfiguracion : public Glib::Object
+class MConfiguracion
 {
 public:
     uint32_t m_id;
-    Glib::ustring m_descripcion;
-    Glib::ustring m_valor;
+    std::string m_descripcion;
+    std::string m_valor;
 
-    static Glib::RefPtr<MConfiguracion> create(uint32_t id, const Glib::ustring &descripcion, const Glib::ustring &valor)
+    MConfiguracion(uint32_t id, std::string descripcion, std::string valor)
+        : m_id(id),
+          m_descripcion(std::move(descripcion)),
+          m_valor(std::move(valor))
     {
-        return Glib::make_refptr_for_instance<MConfiguracion>(new MConfiguracion(id, descripcion, valor));
     }
 
-protected:
-    MConfiguracion(uint32_t id, const Glib::ustring &descripcion, const Glib::ustring &valor)
-        : m_id(id),
-          m_descripcion(descripcion),
-          m_valor(valor)
+    static std::shared_ptr<MConfiguracion> create(uint32_t id, std::string descripcion, std::string valor)
     {
+        return std::make_shared<MConfiguracion>(id, std::move(descripcion), std::move(valor));
     }
 };
 
 class Configuracion
 {
-private:
-    /* data */
 public:
-    Configuracion(/* args */);
+    Configuracion();
     ~Configuracion();
 
-    Glib::RefPtr<Gio::ListStore<MConfiguracion>> get_conf_data(int inicio, int fin);
-    void update_conf(const Glib::RefPtr<MConfiguracion> &conf);
+    std::vector<std::shared_ptr<MConfiguracion>> get_conf_data(int inicio, int fin);
+    void update_conf(const std::shared_ptr<MConfiguracion> &conf);
 };

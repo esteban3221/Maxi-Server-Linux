@@ -1,109 +1,105 @@
-#include "session.hpp"
+#include "controller/session.hpp"
+#include "shared/json.hpp"
 
-std::string Sesion::token = "";
-Sesion::Sesion(crow::SimpleApp &app)
+#include <iostream>
+#include <memory>
+#include <vector>
+
+std::string Sesion::token;
+
+Sesion::Sesion(IHttpServer &server)
 {
+    server.route(HttpMethod::POST, "/sesion/login",                  [this](const HttpRequest &r) { return login(r); });
+    server.route(HttpMethod::POST, "/sesion/alta_usuario",           [this](const HttpRequest &r) { return alta_usuario(r); });
+    server.route(HttpMethod::POST, "/sesion/baja_usuario",           [this](const HttpRequest &r) { return baja_usuario(r); });
+    server.route(HttpMethod::POST, "/sesion/modifica_usuario",       [this](const HttpRequest &r) { return modifica_usuario(r); });
+    server.route(HttpMethod::POST, "/sesion/modifica_usuario_roles", [this](const HttpRequest &r) { return modifica_usuario_roles(r); });
+    server.route(HttpMethod::POST, "/sesion/logout",                 [this](const HttpRequest &r) { return logout(r); });
 
-    // dispatcher.connect(sigc::mem_fun(*this, &session_controller::on_dispatcher_emit));
-    //
-    // callbacks de peticiones
+    server.route(HttpMethod::GET,  "/sesion/get_all_users",          [this](const HttpRequest &r) { return get_all_users(r); });
+    server.route(HttpMethod::POST, "/sesion/get_all_roles_by_id",    [this](const HttpRequest &r) { return get_all_roles_by_id(r); });
+    server.route(HttpMethod::POST, "/api/compatibilidad",            [this](const HttpRequest &r) { return maxicajero_version_check(r); });
 
-    CROW_ROUTE(app, "/sesion/login").methods("POST"_method)(sigc::mem_fun(*this, &Sesion::login));
-    CROW_ROUTE(app, "/sesion/alta_usuario").methods("POST"_method)(sigc::mem_fun(*this, &Sesion::alta_usuario));
-    CROW_ROUTE(app, "/sesion/baja_usuario").methods("POST"_method)(sigc::mem_fun(*this, &Sesion::baja_usuario));
-    CROW_ROUTE(app, "/sesion/modifica_usuario").methods("POST"_method)(sigc::mem_fun(*this, &Sesion::modifica_usuario));
-    CROW_ROUTE(app, "/sesion/modifica_usuario_roles").methods("POST"_method)(sigc::mem_fun(*this, &Sesion::modifica_usuario_roles));
-    CROW_ROUTE(app, "/sesion/logout").methods("POST"_method)(sigc::mem_fun(*this, &Sesion::logout));
-
-    CROW_ROUTE(app, "/sesion/get_all_users").methods("GET"_method)(sigc::mem_fun(*this, &Sesion::get_all_users));
-    CROW_ROUTE(app, "/sesion/get_all_roles_by_id").methods("POST"_method)(sigc::mem_fun(*this, &Sesion::get_all_roles_by_id));
-    CROW_ROUTE(app, "/api/compatibilidad").methods("POST"_method)(sigc::mem_fun(*this, &Sesion::maxicajero_version_check));
-
-    // WebSocket route
-    CROW_WEBSOCKET_ROUTE(app, "/ws/heartbeat")
-        .onopen(sigc::mem_fun(*this, &Sesion::on_websocket_open))
-        .onclose(sigc::mem_fun(*this, &Sesion::on_websocket_close))
-        .onmessage(sigc::mem_fun(*this, &Sesion::on_websocket_message));
+    server.ws_route("/ws/heartbeat", {
+        .on_open    = [this](IWebSocketConnection &c) { on_websocket_open(c); },
+        .on_close   = [this](IWebSocketConnection &c, const std::string &reason, uint16_t code) { on_websocket_close(c, reason, code); },
+        .on_message = [this](IWebSocketConnection &c, const std::string &data, bool is_bin) { on_websocket_message(c, data, is_bin); }
+    });
 }
 
-Sesion::~Sesion()
-{
-}
-
-crow::response Sesion::login(const crow::request &req)
+HttpResponse Sesion::login(const HttpRequest &req)
 {
     if (req.body.empty())
-        return crow::response(crow::status::BAD_REQUEST);
+        return HttpResponse::error(400, "Body vacio");
 
-    auto bodyParams = req.get_body_params();
-    std::string grantType{bodyParams.pop("grant_type")};
-    std::string password{bodyParams.pop("password")};
-
+    const std::string password = req.form_param("password");
     auto usuarios = std::make_unique<Usuarios>();
 
-    if (auto username = usuarios->existe_usuario(password);
-        not username.second.empty())
+    if (auto username = usuarios->existe_usuario(password); !username.second.empty())
     {
-        crow::json::wvalue json;
         Global::User::id = username.first;
+        Global::User::Current = username.second;
+        token = CashHub::instance().autentica();
 
-        json["id"] = Global::User::id = username.first;
-        json["usuario"] = Global::User::Current = username.second;
-        json["token"] = token = CashHub::instance().autentica();
+        Json json = Json::object();
+        json.set("id", Global::User::id)
+            .set("usuario", Global::User::Current)
+            .set("token", token);
 
-        return crow::response(json);
+        return HttpResponse::ok(json.dump());
     }
 
-    return crow::response(crow::status::UNAUTHORIZED);
+    return HttpResponse::error(401, "Credenciales invalidas");
 }
 
-crow::response Sesion::logout(const crow::request &req)
+HttpResponse Sesion::logout(const HttpRequest &)
 {
     token.clear();
-    return crow::response();
+    return HttpResponse::ok();
 }
 
-bool Sesion::valida_administrador(const crow::request &req)
+bool Sesion::valida_administrador(const HttpRequest &req)
 {
-    auto auth_header = req.get_header_value("Authorization");
-    if (auth_header.empty() || auth_header.substr(0, 7) != "Bearer ")
-        throw BadRequestError("Error en la peticion, no se recibieron datos / token");
-    std::string mycreds = auth_header.substr(7);
-    if (mycreds != token)
-        throw UnauthorizedError("token invalido");
-    size_t cont_admin = 0;
-    UsuariosRoles u_roles;
-    auto roles = u_roles.get_usuario_roles_by_id(Global::User::id);
-    return roles->get_n_items() >= 19;
-}
-
-void Sesion::valida_autorizacion(const crow::request &req, Global::User::Rol rol)
-{
-    auto auth_header = req.get_header_value("Authorization");
-    if (auth_header.empty() || auth_header.substr(0, 7) != "Bearer ")
+    const std::string auth_header = req.header("Authorization");
+    if (auth_header.size() < 7 || auth_header.substr(0, 7) != "Bearer ")
         throw BadRequestError("Error en la peticion, no se recibieron datos / token");
 
     if (auth_header.substr(7) != token)
         throw UnauthorizedError("token invalido");
 
-    UsuariosRoles u_roles;
-    auto roles = u_roles.get_usuario_roles_by_id(Global::User::id);
+    if (Global::User::id < 0)
+        return false;
 
-    if (roles)
-    {
-        for (size_t i = 0; i < roles->get_n_items(); i++)
-        {
-            auto list = roles->get_item(i);
-            if (list->m_id_rol == static_cast<guint>(rol))
-                return;
-        }
-        throw UnauthorizedError("No autorizado para realizar esta operacion");
-    }
-    else
-        throw ServerError("Error al cargar roles");
+    UsuariosRoles u_roles;
+    auto roles = u_roles.get_usuario_roles_by_id(static_cast<size_t>(Global::User::id));
+    return roles.size() >= 19;
 }
 
-bool Sesion::tiene_permiso(const crow::request &req, Global::User::Rol rol)
+void Sesion::valida_autorizacion(const HttpRequest &req, Global::User::Rol rol)
+{
+    const std::string auth_header = req.header("Authorization");
+    if (auth_header.size() < 7 || auth_header.substr(0, 7) != "Bearer ")
+        throw BadRequestError("Error en la peticion, no se recibieron datos / token");
+
+    if (auth_header.substr(7) != token)
+        throw UnauthorizedError("token invalido");
+
+    if (Global::User::id < 0)
+        throw UnauthorizedError("No autorizado para realizar esta operacion");
+
+    UsuariosRoles u_roles;
+    auto roles = u_roles.get_usuario_roles_by_id(static_cast<size_t>(Global::User::id));
+
+    for (const auto &item : roles)
+    {
+        if (item && item->m_id_rol == static_cast<uint16_t>(rol))
+            return;
+    }
+
+    throw UnauthorizedError("No autorizado para realizar esta operacion");
+}
+
+bool Sesion::tiene_permiso(const HttpRequest &req, Global::User::Rol rol)
 {
     try
     {
@@ -116,173 +112,194 @@ bool Sesion::tiene_permiso(const crow::request &req, Global::User::Rol rol)
     }
 }
 
-void Sesion::on_websocket_open(crow::websocket::connection &conn)
+void Sesion::on_websocket_open(IWebSocketConnection &)
 {
-    CROW_LOG_INFO << "New WebSocket connection established";
+    std::cout << "[WS] New WebSocket connection established\n";
 }
 
-void Sesion::on_websocket_close(crow::websocket::connection &conn, const std::string &reason, uint16_t code)
+void Sesion::on_websocket_close(IWebSocketConnection &, const std::string &reason, uint16_t)
 {
-    CROW_LOG_INFO << "WebSocket connection closed: " << reason;
+    std::cout << "[WS] WebSocket connection closed: " << reason << '\n';
 }
 
-void Sesion::on_websocket_message(crow::websocket::connection &conn, const std::string &data, bool is_binary)
+void Sesion::on_websocket_message(IWebSocketConnection &, const std::string &, bool)
 {
-    CROW_LOG_INFO << "Received WebSocket message: ";
+    std::cout << "[WS] Received WebSocket message\n";
 }
 
-crow::response Sesion::get_all_users(const crow::request &req)
+HttpResponse Sesion::get_all_users(const HttpRequest &req)
 {
     Sesion::valida_autorizacion(req, Global::User::Rol::Configuracion);
     auto usuarios = std::make_unique<Usuarios>();
     auto m_list = usuarios->get_usuarios();
-    crow::json::wvalue json;
 
-    for (size_t i = 0; i < m_list->get_n_items(); i++)
+    Json lista = Json::array();
+    for (const auto &usuario : m_list)
     {
-        auto usuario = m_list->get_item(i);
-        json["usuarios"][i]["id"] = usuario->m_id;
-        json["usuarios"][i]["username"] = usuario->m_usuario;
-        json["usuarios"][i]["password"] = "********";
+        if (!usuario)
+            continue;
+        Json u = Json::object();
+        u.set("id", usuario->m_id)
+         .set("username", usuario->m_usuario)
+         .set("password", "********");
+        lista.push_back(std::move(u));
     }
 
-    return crow::response(json);
+    Json json = Json::object();
+    json.set("usuarios", std::move(lista));
+    return HttpResponse::ok(json.dump());
 }
 
-crow::response Sesion::get_all_roles_by_id(const crow::request &req)
+HttpResponse Sesion::get_all_roles_by_id(const HttpRequest &req)
 {
     Sesion::valida_autorizacion(req, Global::User::Rol::Configuracion);
-    auto bodyParams = crow::json::load(req.body);
-    auto id_usuario = bodyParams["id_usuario"].i();
+    Json body = Json::parse(req.body);
+    if (!body.is_object())
+        return HttpResponse::error(400, "JSON invalido");
+
+    const auto id_usuario = static_cast<size_t>(body.get_int("id_usuario"));
 
     UsuariosRoles u_roles;
     auto roles = u_roles.get_usuario_roles_by_id(id_usuario);
-    if (roles)
-    {
-        crow::json::wvalue json;
+    if (roles.empty())
+        return HttpResponse::error(404, "Sin roles asignados");
 
-        for (size_t i = 0; i < roles->get_n_items(); i++)
-        {
-            auto list = roles->get_item(i);
-            json["roles"][i]["id"] = list->m_id;
-            json["roles"][i]["id_usuario"] = list->m_id_usuario;
-            json["roles"][i]["id_rol"] = list->m_id_rol;
-        }
-        return crow::response(json);
+    Json lista = Json::array();
+    for (const auto &item : roles)
+    {
+        if (!item)
+            continue;
+        Json r = Json::object();
+        r.set("id", item->m_id)
+         .set("id_usuario", item->m_id_usuario)
+         .set("id_rol", item->m_id_rol);
+        lista.push_back(std::move(r));
     }
-    return crow::response(crow::status::NOT_FOUND);
+
+    Json json = Json::object();
+    json.set("roles", std::move(lista));
+    return HttpResponse::ok(json.dump());
 }
 
-crow::response Sesion::alta_usuario(const crow::request &req)
+HttpResponse Sesion::alta_usuario(const HttpRequest &req)
 {
     Sesion::valida_autorizacion(req, Global::User::Rol::Configuracion);
-    auto bodyParams = crow::json::load(req.body);
+    Json body = Json::parse(req.body);
+    if (!body.is_object())
+        return HttpResponse::error(400, "JSON invalido");
 
-    auto nuevo_usuario = MUsuarios::create((size_t)1, // de momento no se sabe que id tiene
-                                           Glib::ustring{bodyParams["username"].s()},
-                                           Glib::ustring{bodyParams["password"].s()});
+    auto nuevo_usuario = MUsuarios::create(
+        1,
+        body.get_string("username"),
+        body.get_string("password"));
 
     auto usuarios = std::make_unique<Usuarios>();
     nuevo_usuario->m_id = usuarios->insert_usuario(nuevo_usuario);
 
-    return crow::response();
+    return HttpResponse::ok();
 }
 
-crow::response Sesion::baja_usuario(const crow::request &req)
+HttpResponse Sesion::baja_usuario(const HttpRequest &req)
 {
     Sesion::valida_autorizacion(req, Global::User::Rol::Configuracion);
+    Json body = Json::parse(req.body);
+    if (!body.is_object())
+        return HttpResponse::error(400, "JSON invalido");
 
-    auto bodyParams = crow::json::load(req.body);
-    auto id_usuario = bodyParams["id"].i();
+    const auto id_usuario = static_cast<int>(body.get_int("id"));
     auto usuarios = std::make_unique<Usuarios>();
     auto usuario = usuarios->get_usuarios(id_usuario);
 
-    if (usuario)
+    if (usuario && usuario->m_id != 0)
     {
         usuarios->delete_usuario(usuario);
-    }
-    else
-    {
-        return crow::response(crow::status::NOT_FOUND);
+        return HttpResponse::ok();
     }
 
-    return crow::response();
+    return HttpResponse::error(404, "Usuario no encontrado");
 }
 
-crow::response Sesion::modifica_usuario(const crow::request &req)
+HttpResponse Sesion::modifica_usuario(const HttpRequest &req)
 {
     Sesion::valida_autorizacion(req, Global::User::Rol::Configuracion);
-
-    auto bodyParams = crow::json::load(req.body);
+    Json body = Json::parse(req.body);
+    if (!body.is_object())
+        return HttpResponse::error(400, "JSON invalido");
 
     auto usuario = MUsuarios::create(
-        bodyParams["id"].i(),
-        Glib::ustring{bodyParams["username"].s()},
-        Glib::ustring{bodyParams["password"].s()});
+        static_cast<size_t>(body.get_int("id")),
+        body.get_string("username"),
+        body.get_string("password"));
 
-    if (usuario->m_id == Global::User::id || valida_administrador(req))
+    if ((Global::User::id >= 0 && usuario->m_id == static_cast<size_t>(Global::User::id)) || valida_administrador(req))
     {
         auto usuarios = std::make_unique<Usuarios>();
         usuarios->update_usuario(usuario);
-        return crow::response(crow::status::OK);
+        return HttpResponse::ok();
     }
 
-    return crow::response(crow::status::UNAUTHORIZED, "No autorizado para modificar este usuario");
+    return HttpResponse::error(401, "No autorizado para modificar este usuario");
 }
 
-crow::response Sesion::modifica_usuario_roles(const crow::request &req)
+HttpResponse Sesion::modifica_usuario_roles(const HttpRequest &req)
 {
     Sesion::valida_autorizacion(req, Global::User::Rol::Configuracion);
+    Json body = Json::parse(req.body);
+    if (!body.is_object())
+        return HttpResponse::error(400, "JSON invalido");
 
-    auto bodyParams = crow::json::load(req.body);
-    auto id_usuario = bodyParams["id_usuario"].i();
-
+    const auto id_usuario = static_cast<size_t>(body.get_int("id_usuario"));
     if (id_usuario == 1)
-        return crow::response(crow::status::CONFLICT, "No se puede modificar los roles del usuario administrador");
+        return HttpResponse::error(409, "No se puede modificar los roles del usuario administrador");
 
     auto roles = std::make_unique<UsuariosRoles>();
-    auto list_roles = Gio::ListStore<MRoles>::create();
-    if (bodyParams["roles"].t() != crow::json::type::Null)
-        for (size_t i = 0; i < bodyParams["roles"].size(); i++)
-        {
-            list_roles->append(MRoles::create(bodyParams["roles"][i].i(), ""));
-        }
-    roles->update_usuario_roles(id_usuario, list_roles);
+    std::vector<std::shared_ptr<MRoles>> list_roles;
 
-    return crow::response();
+    Json roles_arr = body["roles"];
+    if (roles_arr.is_array())
+    {
+        list_roles.reserve(roles_arr.size());
+        for (size_t i = 0; i < roles_arr.size(); ++i)
+            list_roles.push_back(MRoles::create(static_cast<size_t>(roles_arr[i].as_int()), ""));
+    }
+
+    roles->update_usuario_roles(id_usuario, list_roles);
+    return HttpResponse::ok();
 }
 
-crow::response Sesion::maxicajero_version_check(const crow::request &req)
+HttpResponse Sesion::maxicajero_version_check(const HttpRequest &req)
 {
-    auto json_data = crow::json::load(req.body);
-    std::string client_version = json_data["version"].s();
-    std::string plataform = json_data["plataform"].s();
+    Json body = Json::parse(req.body);
+    if (!body.is_object())
+        return HttpResponse::error(400, "JSON invalido");
 
-    CROW_LOG_INFO << "Client version: " << client_version;
-    CROW_LOG_INFO << "Client platform: " << plataform;
-    CROW_LOG_INFO << "IP Client: " << req.remote_ip_address;
+    const std::string client_version = body.get_string("version");
+    const std::string plataform = body.get_string("plataform");
+
+    std::cout << "[INFO] Client version: " << client_version
+              << " | platform: " << plataform
+              << " | IP: " << req.remote_ip << '\n';
 
     Maxicajero::VersionUtils::CompatibilityChecker checker;
-    Maxicajero::VersionUtils::Version clientVer = Maxicajero::VersionUtils::Version::fromString(client_version);
-    Maxicajero::VersionUtils::Version serverVer = Maxicajero::VersionUtils::Version::fromString(Maxicajero::Version::getVersion());
+    auto clientVer = Maxicajero::VersionUtils::Version::fromString(client_version);
+    auto serverVer = Maxicajero::VersionUtils::Version::fromString(Maxicajero::Version::getVersion());
 
-    crow::json::wvalue response;
-    crow::status status_code;
-    ;
+    Json response = Json::object();
+    int status_code = 200;
 
     if (!checker.isCompatible(clientVer, serverVer, Maxicajero::VersionUtils::CompatibilityChecker::Policy::FORWARD))
     {
-        response["status"] = "incompatible";
-        response["message"] = checker.getCompatibilityMessage(clientVer, serverVer, Maxicajero::VersionUtils::CompatibilityChecker::Policy::FORWARD);
-        status_code = crow::status::NOT_ACCEPTABLE;
+        response.set("status", "incompatible")
+                .set("message", checker.getCompatibilityMessage(
+                    clientVer, serverVer, Maxicajero::VersionUtils::CompatibilityChecker::Policy::FORWARD));
+        status_code = 406;
     }
     else
     {
-        CROW_LOG_INFO << "Versiones compatible: " << client_version << " <= " << Maxicajero::Version::getVersion();
-        response["status"] = "compatible";
-        response["local_server_version"] = Maxicajero::Version::getVersion();
-        status_code = crow::status::OK;
+        response.set("status", "compatible")
+                .set("local_server_version", Maxicajero::Version::getVersion());
+        status_code = 200;
     }
 
-    return crow::response(status_code, response);
+    return {status_code, response.dump(), "application/json", {}};
 }

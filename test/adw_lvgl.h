@@ -1,3 +1,4 @@
+#define ADW_SEL(part, state) ((lv_style_selector_t)(part) | (lv_style_selector_t)(state))
 #pragma once
 
 #include "lvgl.h"
@@ -9,8 +10,6 @@
 extern "C"
 {
 #endif
-
-#define ADW_SEL(part, state) ((lv_style_selector_t)(part) | (lv_style_selector_t)(state))
 
 /* ==================== FUENTES ESPAÑOL (LATIN-1) ==================== */
 /* ==================== FUENTES ESPAÑOL (LATIN-1) ==================== */
@@ -104,7 +103,7 @@ extern "C"
 #if (LVGL_VERSION_MAJOR > 9) || (LVGL_VERSION_MAJOR == 9 && LVGL_VERSION_MINOR >= 6)
         return lv_obj_is_hidden(obj);
 #else
-    return lv_obj_has_flag(obj, LV_OBJ_FLAG_HIDDEN);
+    return lv_obj_set_hidden(obj, true);
 #endif
     }
 
@@ -127,9 +126,9 @@ extern "C"
         lv_obj_set_hidden(obj, en);
 #else
     if (en)
-        lv_obj_add_flag(obj, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_set_hidden(obj, true);
     else
-        lv_obj_remove_flag(obj, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_set_hidden(obj, false);
 #endif
     }
 
@@ -443,7 +442,7 @@ extern "C"
         lv_obj_set_size(sw, 48, 26);
         lv_obj_set_style_bg_color(sw, ADW_COLOR_FG, LV_PART_MAIN);
         lv_obj_set_style_bg_opa(sw, ADW_OPA_BORDER, LV_PART_MAIN);
-        lv_obj_set_style_bg_color(sw, ADW_COLOR_ACCENT_BG, LV_PART_INDICATOR | LV_STATE_CHECKED);
+        lv_obj_set_style_bg_color(sw, ADW_COLOR_ACCENT_BG, ADW_SEL(LV_PART_INDICATOR, LV_STATE_CHECKED));
         lv_obj_set_style_bg_color(sw, ADW_COLOR_FG, LV_PART_KNOB);
         lv_obj_set_style_pad_all(sw, -3, LV_PART_KNOB);
         if (inicial)
@@ -480,12 +479,12 @@ extern "C"
         lv_obj_set_style_border_color(cb, ADW_COLOR_FG, LV_PART_INDICATOR);
         lv_obj_set_style_border_opa(cb, ADW_OPA_BORDER, LV_PART_INDICATOR);
 
-        lv_obj_set_style_bg_color(cb, ADW_COLOR_ACCENT_BG, LV_PART_INDICATOR | LV_STATE_CHECKED);
-        lv_obj_set_style_bg_opa(cb, LV_OPA_COVER, LV_PART_INDICATOR | LV_STATE_CHECKED);
-        lv_obj_set_style_border_color(cb, ADW_COLOR_ACCENT_BG, LV_PART_INDICATOR | LV_STATE_CHECKED);
-        lv_obj_set_style_border_opa(cb, LV_OPA_COVER, LV_PART_INDICATOR | LV_STATE_CHECKED);
-        lv_obj_set_style_text_color(cb, ADW_COLOR_FG, LV_PART_INDICATOR | LV_STATE_CHECKED);
-        lv_obj_set_style_text_font(cb, ADW_FONT_ICONS, LV_PART_INDICATOR | LV_STATE_CHECKED);
+        lv_obj_set_style_bg_color(cb, ADW_COLOR_ACCENT_BG, ADW_SEL(LV_PART_INDICATOR, LV_STATE_CHECKED));
+        lv_obj_set_style_bg_opa(cb, LV_OPA_COVER, ADW_SEL(LV_PART_INDICATOR, LV_STATE_CHECKED));
+        lv_obj_set_style_border_color(cb, ADW_COLOR_ACCENT_BG, ADW_SEL(LV_PART_INDICATOR, LV_STATE_CHECKED));
+        lv_obj_set_style_border_opa(cb, LV_OPA_COVER, ADW_SEL(LV_PART_INDICATOR, LV_STATE_CHECKED));
+        lv_obj_set_style_text_color(cb, ADW_COLOR_FG, ADW_SEL(LV_PART_INDICATOR, LV_STATE_CHECKED));
+        lv_obj_set_style_text_font(cb, ADW_FONT_ICONS, ADW_SEL(LV_PART_INDICATOR, LV_STATE_CHECKED));
 
         if (inicial)
             lv_obj_add_state(cb, LV_STATE_CHECKED);
@@ -578,9 +577,9 @@ extern "C"
         lv_obj_set_style_pad_all(list, 6, 0);
         lv_obj_set_style_text_color(list, ADW_COLOR_FG, 0);
         lv_obj_set_style_text_font(list, ADW_FONT_BODY, 0);
-        lv_obj_set_style_bg_color(list, ADW_COLOR_ACCENT_BG, LV_PART_SELECTED | LV_STATE_CHECKED);
-        lv_obj_set_style_bg_opa(list, LV_OPA_COVER, LV_PART_SELECTED | LV_STATE_CHECKED);
-        lv_obj_set_style_text_color(list, ADW_COLOR_FG, LV_PART_SELECTED | LV_STATE_CHECKED);
+        lv_obj_set_style_bg_color(list, ADW_COLOR_ACCENT_BG, ADW_SEL(LV_PART_SELECTED, LV_STATE_CHECKED));
+        lv_obj_set_style_bg_opa(list, LV_OPA_COVER, ADW_SEL(LV_PART_SELECTED, LV_STATE_CHECKED));
+        lv_obj_set_style_text_color(list, ADW_COLOR_FG, ADW_SEL(LV_PART_SELECTED, LV_STATE_CHECKED));
     }
 
     static inline lv_obj_t *adw_combo_row_create(lv_obj_t *boxed_list, const char *titulo,

@@ -1,25 +1,39 @@
-#include "view/base.nip.hpp"
-#include "global.hpp"
-#include <sigc++/sigc++.h>
+#pragma once
 
-class DialMonto : public VBaseNip
+#include "adw_lvgl.h"
+
+#include <cstdint>
+#include <functional>
+#include <string>
+
+class DialMonto
 {
-protected:
-    Gtk::Label v_lbl_monto;
-    Gtk::Label v_lbl_metodo;
-private:
-    void on_btn_nip_enter() override;
-    void on_btn_nip_back() override;
-
-    void on_map_show_map();
-    u_int64_t monto; // monto pretendido a pagar
-    Glib::ustring metodo_nombre;
 public:
-    DialMonto(BaseObjectType *cobject, const Glib::RefPtr<Gtk::Builder> &refBuilder);
-    ~DialMonto();
+    explicit DialMonto(adw::Widget &parent);
+    ~DialMonto() = default;
 
-    u_int64_t &property_monto_dial() { return monto; }
-    Glib::ustring &property_metodo_dial() { return metodo_nombre; }
+    adw::Widget &root() { return root_; }
 
-    sigc::signal<void(u_int64_t)> signal_monto_entered;
+    void configurar(const std::string &metodo, uint64_t monto_max);
+    void clear();
+
+    void set_on_monto_entered(std::function<void(uint64_t)> cb) { on_monto_entered_ = std::move(cb); }
+    void set_on_cancel(std::function<void()> cb) { on_cancel_ = std::move(cb); }
+
+private:
+    void append_digit(char d);
+    void backspace();
+    void update_display();
+
+    adw::Box root_;
+    adw::HeaderBar header_;
+    adw::Label lbl_info_;
+    adw::Label lbl_monto_;
+
+    std::string metodo_;
+    uint64_t monto_max_ = 0;
+    std::string digits_;
+
+    std::function<void(uint64_t)> on_monto_entered_;
+    std::function<void()> on_cancel_;
 };

@@ -1,348 +1,80 @@
 #include "view/config/wifi.hpp"
 
-VWifi::VWifi(BaseObjectType *cobject, const Glib::RefPtr<Gtk::Builder> &refBuilder) : m_builder{refBuilder},
-                                                                                      Gtk::Box(cobject)
-{
-  this->v_lbl_red[0] = this->m_builder->get_widget<Gtk::EditableLabel>("ety_info_ip_wifi");
-  this->v_lbl_red[1] = this->m_builder->get_widget<Gtk::EditableLabel>("ety_info_mac_wifi");
-  this->v_lbl_red[2] = this->m_builder->get_widget<Gtk::EditableLabel>("ety_info_ip_eth");
-  this->v_lbl_red[3] = this->m_builder->get_widget<Gtk::EditableLabel>("ety_info_ip_eth_mac");
-  this->v_lbl_red[4] = this->m_builder->get_widget<Gtk::EditableLabel>("ety_info_ssid_wifi");
+#include <utility>
 
-  this->v_btn_red = this->m_builder->get_widget<Gtk::Button>("btn_red");
-  this->v_btn_redes = this->m_builder->get_widget<Gtk::Button>("btn_redes");
-  this->v_btn_regresar = this->m_builder->get_widget<Gtk::Button>("btn_regresar");
-  this->v_btn_refresh = this->m_builder->get_widget<Gtk::Button>("btn_refresh");
-  this->v_stack_wifi = this->m_builder->get_widget<Gtk::Stack>("stack_wifi");
-  // this->v_list_info_red = this->m_builder->get_widget<Gtk::ListBox>("list_info_red");
-  this->v_list_box_wifi = this->m_builder->get_widget<Gtk::ListBox>("list_box_wifi");
+VWifi::VWifi(adw::Widget &parent)
+    : v_stack_wifi_(parent)
+{
+    // Página 1: Estado de red
+    auto page_status = v_stack_wifi_.add_page("status_red", 14);
+    adw::ScrollView scroll(page_status, 14);
+
+    adw::Box hdr_wifi(scroll, adw::Orientation::Horizontal, 10);
+    hdr_wifi.set_align(LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+
+    adw::Label lbl_wifi(hdr_wifi, "Inalámbrica", ADW_FONT_TITLE_2);
+    lbl_wifi.set_flex_grow(1);
+    v_btn_redes_ = adw::Button(hdr_wifi, "Conectar Wi-Fi", adw::BtnVariant::Suggested);
+
+    adw::ListBox list_wifi(scroll);
+    v_lbl_red_[4] = list_wifi.add_value_row("Red", "Consultando...");
+    v_lbl_red_[0] = list_wifi.add_value_row("Dirección IP", "- - - -", true, ADW_COLOR_FG, ADW_FONT_MONO);
+    v_lbl_red_[1] = list_wifi.add_value_row("Dirección MAC", "--", false, ADW_COLOR_FG, ADW_FONT_MONO);
+
+    adw::Box hdr_eth(scroll, adw::Orientation::Horizontal, 10);
+    hdr_eth.set_margin_top(10);
+    hdr_eth.set_align(LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+
+    adw::Label lbl_eth(hdr_eth, "Ethernet", ADW_FONT_TITLE_2);
+    lbl_eth.set_flex_grow(1);
+    v_btn_red_ = adw::Button(hdr_eth, "Gestionar conexiones", adw::BtnVariant::Warning);
+
+    adw::ListBox list_eth(scroll);
+    v_lbl_red_[2] = list_eth.add_value_row("Dirección IP", "No conectado.", true, ADW_COLOR_FG, ADW_FONT_MONO);
+    v_lbl_red_[3] = list_eth.add_value_row("Dirección MAC", "--", false, ADW_COLOR_FG, ADW_FONT_MONO);
+
+    // Página 2: Redes disponibles
+    auto page_redes = v_stack_wifi_.add_page("redes_wifi", 10);
+
+    adw::Box hdr_redes(page_redes, adw::Orientation::Horizontal, 10);
+    hdr_redes.set_padding(10);
+    hdr_redes.set_align(LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+
+    v_btn_regresar_ = adw::IconButton(hdr_redes, LV_SYMBOL_LEFT, adw::BtnVariant::Flat);
+    adw::Label lbl_disp(hdr_redes, "Redes disponibles", ADW_FONT_TITLE_2);
+    lbl_disp.set_flex_grow(1);
+    v_btn_refresh_ = adw::IconButton(hdr_redes, LV_SYMBOL_REFRESH, adw::BtnVariant::Default);
+
+    adw::ScrollView scroll_redes(page_redes, 14);
+    v_list_box_wifi_ = adw::ListBox(scroll_redes);
 }
 
-VWifi::~VWifi()
+void VWifi::poblar_redes(const std::vector<NetworkInfo> &redes,
+                         std::function<void(const std::string &ssid)> on_select)
 {
-}
+    v_list_box_wifi_.remove_all();
 
-VWifi::VWifiRow::VWifiRow(const std::string &titulo, const std::string &subtitulo)
-{
-  v_image_wifi = Gtk::manage(new Gtk::Image());
-  v_image_wifi->set_from_icon_name("network-wireless-symbolic");
-  v_image_wifi->set_icon_size(Gtk::IconSize::LARGE);
+    if (redes.empty())
+    {
+        v_list_box_wifi_.add_value_row("Sin redes disponibles", "Verifica el adaptador Wi-Fi", false);
+        return;
+    }
 
-  v_image_check = Gtk::manage(new Gtk::Image());
-  v_image_check->set_from_icon_name("preferences-system-network-symbolic");
+    for (size_t i = 0; i < redes.size(); ++i)
+    {
+        const auto &net = redes[i];
+        std::string titulo = net.ssid.empty() ? "[Red Oculta]" : net.ssid;
+        std::string sub = net.security + " - " + net.signal + "%";
+        std::string estado = net.is_connected ? "Conectada" : "";
+        bool divisor = (i + 1 < redes.size());
 
-  v_SSID = Gtk::manage(new Gtk::Label(titulo));
-  v_SSID->set_halign(Gtk::Align::START);
-  v_SSID->set_css_classes({"title-4"});
-  v_subtitulo = Gtk::manage(new Gtk::Label(subtitulo));
-  v_subtitulo->set_halign(Gtk::Align::START);
-  v_subtitulo->set_css_classes({"dim-label"});
-  v_subtitulo->set_ellipsize(Pango::EllipsizeMode::END);
-  v_subtitulo->set_justify(Gtk::Justification::LEFT);
-
-  auto box_label = Gtk::manage(new Gtk::Box(Gtk::Orientation::VERTICAL));
-  box_label->append(*v_SSID);
-  box_label->append(*v_subtitulo);
-  box_label->set_hexpand();
-
-  v_box = Gtk::manage(new Gtk::Box(Gtk::Orientation::HORIZONTAL));
-  v_box->append(*v_image_wifi);
-  v_box->append(*box_label);
-  v_box->append(*v_image_check);
-  v_image_check->set_halign(Gtk::Align::END);
-  v_box->set_margin(5);
-
-  set_child(*v_box);
-}
-
-namespace View
-{
-  const char *ui_wifi = R"(
-    <?xml version="1.0" encoding="UTF-8"?>
-<interface>
-  <requires lib="gtk" version="4.0"/>
-  <object class="GtkBox" id="page_5">
-    <property name="orientation">1</property>
-    <property name="spacing">10</property>
-    <child>
-      <object class="GtkStack" id="stack_wifi">
-        <property name="transition-type">18</property>
-        <child>
-          <object class="GtkStackPage">
-            <property name="child">
-              <object class="GtkBox">
-                <property name="orientation">1</property>
-                <child>
-                  <object class="GtkBox">
-                    <property name="orientation">0</property>
-                    <property name="spacing">10</property>
-                    <property name="margin-bottom">10</property>
-                    <child>
-                      <object class="GtkLabel">
-                        <property name="label">Inalámbrica</property>
-                        <property name="hexpand">true</property>
-                        <property name="xalign">0</property>
-                        <style>
-                          <class name="title-2"/>
-                        </style>
-                      </object>
-                    </child>
-                    <child>
-                      <object class="GtkButton" id="btn_redes">
-                        <property name="label">Conectar Wi-Fi</property>
-                        <style>
-                          <class name="suggested-action"/>
-                        </style>
-                      </object>
-                    </child>
-                  </object>
-                </child>
-                <child>
-                  <object class="GtkListBox" id="list_info_red">
-                    <child>
-                      <object class="GtkListBoxRow">
-                        <property name="activatable">false</property>
-                        <child>
-                          <object class="GtkBox">
-                            <child>
-                              <object class="GtkLabel">
-                                <property name="halign">1</property>
-                                <property name="label">Red</property>
-                              </object>
-                            </child>
-                            <child>
-                              <object class="GtkEditableLabel" id="ety_info_ssid_wifi">
-                                <property name="editable">false</property>
-                                <property name="halign">2</property>
-                                <property name="hexpand">true</property>
-                                <property name="text">Type here…</property>
-                                <style>
-                                  <class name="dim-label"/>
-                                </style>
-                              </object>
-                            </child>
-                          </object>
-                        </child>
-                      </object>
-                    </child>
-                    <child>
-                      <object class="GtkListBoxRow">
-                        <property name="activatable">false</property>
-                        <child>
-                          <object class="GtkBox">
-                            <child>
-                              <object class="GtkLabel">
-                                <property name="halign">1</property>
-                                <property name="label">Direccion IP</property>
-                              </object>
-                            </child>
-                            <child>
-                              <object class="GtkEditableLabel" id="ety_info_ip_wifi">
-                                <property name="editable">false</property>
-                                <property name="halign">2</property>
-                                <property name="hexpand">true</property>
-                                <property name="text">Type here…</property>
-                                <style>
-                                  <class name="dim-label"/>
-                                </style>
-                              </object>
-                            </child>
-                          </object>
-                        </child>
-                      </object>
-                    </child>
-                    <child>
-                      <object class="GtkListBoxRow">
-                        <property name="activatable">false</property>
-                        <child>
-                          <object class="GtkBox">
-                            <child>
-                              <object class="GtkLabel">
-                                <property name="halign">1</property>
-                                <property name="label">Direccion Mac</property>
-                              </object>
-                            </child>
-                            <child>
-                              <object class="GtkEditableLabel" id="ety_info_mac_wifi">
-                                <property name="editable">false</property>
-                                <property name="halign">2</property>
-                                <property name="hexpand">true</property>
-                                <property name="text">Type here…</property>
-                                <style>
-                                  <class name="dim-label"/>
-                                </style>
-                              </object>
-                            </child>
-                          </object>
-                        </child>
-                      </object>
-                    </child>
-                    <style>
-                      <class name="rich-list"/>
-                      <class name="boxed-list"/>
-                    </style>
-                  </object>
-                </child>
-                <child>
-                  <object class="GtkBox">
-                    <property name="orientation">1</property>
-                    <child>
-                      <object class="GtkBox">
-                        <property name="orientation">0</property>
-                        <property name="spacing">10</property>
-                        <property name="margin-top">20</property>
-                        <property name="margin-bottom">5</property>
-                        <child>
-                          <object class="GtkLabel">
-                            <property name="label">Ethernet</property>
-                            <property name="hexpand">true</property>
-                            <property name="xalign">0</property>
-                            <style>
-                              <class name="title-2"/>
-                            </style>
-                          </object>
-                        </child>
-                        <child>
-                          <object class="GtkButton" id="btn_red">
-                            <property name="label">Gestionar conexiones</property>
-                            <style>
-                              <class name="warning"/>
-                            </style>
-                          </object>
-                        </child>
-                      </object>
-                    </child>
-                  </object>
-                </child>
-                <child>
-                  <object class="GtkListBox" id="list_info_con">
-                    <child>
-                      <object class="GtkListBoxRow">
-                        <property name="activatable">false</property>
-                        <child>
-                          <object class="GtkBox">
-                            <child>
-                              <object class="GtkLabel">
-                                <property name="halign">1</property>
-                                <property name="label">Direccion IP</property>
-                              </object>
-                            </child>
-                            <child>
-                              <object class="GtkEditableLabel" id="ety_info_ip_eth">
-                                <property name="editable">false</property>
-                                <property name="halign">2</property>
-                                <property name="hexpand">true</property>
-                                <property name="text">Type here…</property>
-                                <style>
-                                  <class name="dim-label"/>
-                                </style>
-                              </object>
-                            </child>
-                          </object>
-                        </child>
-                      </object>
-                    </child>
-                    <child>
-                      <object class="GtkListBoxRow">
-                        <property name="activatable">false</property>
-                        <child>
-                          <object class="GtkBox">
-                            <child>
-                              <object class="GtkLabel">
-                                <property name="halign">1</property>
-                                <property name="label">Direccion MAC</property>
-                              </object>
-                            </child>
-                            <child>
-                              <object class="GtkEditableLabel" id="ety_info_ip_eth_mac">
-                                <property name="editable">false</property>
-                                <property name="halign">2</property>
-                                <property name="hexpand">true</property>
-                                <property name="text">Type here…</property>
-                                <style>
-                                  <class name="dim-label"/>
-                                </style>
-                              </object>
-                            </child>
-                          </object>
-                        </child>
-                      </object>
-                    </child>
-                    <style>
-                      <class name="rich-list"/>
-                      <class name="boxed-list"/>
-                    </style>
-                  </object>
-                </child>
-              </object>
-            </property>
-            <property name="name">status_red</property>
-          </object>
-        </child>
-        <child>
-          <object class="GtkStackPage">
-            <property name="child">
-              <object class="GtkViewport">
-                <property name="child">
-                  <object class="GtkBox">
-                    <property name="orientation">1</property>
-                    <child>
-                      <object class="GtkBox">
-                        <property name="hexpand">true</property>
-                        <child>
-                          <object class="GtkButton" id="btn_regresar">
-                            <property name="icon-name">go-previous-symbolic</property>
-                            <style>
-                              <class name="opaque"/>
-                            </style>
-                          </object>
-                        </child>
-                        <child>
-                          <object class="GtkLabel">
-                            <property name="halign">5</property>
-                            <property name="hexpand">true</property>
-                            <property name="label">Redes disponibles</property>
-                            <property name="margin-bottom">10</property>
-                            <property name="xalign">0</property>
-                            <style>
-                              <class name="title-2"/>
-                            </style>
-                          </object>
-                        </child>
-                        <child>
-                          <object class="GtkButton" id="btn_refresh">
-                            <property name="icon-name">search-global-symbolic</property>
-                          </object>
-                        </child>
-                      </object>
-                    </child>
-                    <child>
-                      <object class="GtkScrolledWindow">
-                        <property name="margin-bottom">20</property>
-                        <property name="margin-end">40</property>
-                        <property name="margin-start">40</property>
-                        <property name="margin-top">20</property>
-                        <property name="vexpand">true</property>
-                        <child>
-                          <object class="GtkListBox" id="list_box_wifi">
-                            <style>
-                              <class name="rich-list"/>
-                              <class name="boxed-list"/>
-                            </style>
-                          </object>
-                        </child>
-                      </object>
-                    </child>
-                  </object>
-                </property>
-              </object>
-            </property>
-            <property name="name">redes_wifi</property>
-          </object>
-        </child>
-      </object>
-    </child>
-  </object>
-</interface>
-)";
+        v_list_box_wifi_.add_nav_row(
+            LV_SYMBOL_WIFI, titulo, sub, estado,
+            [cb = on_select, ssid = net.ssid]()
+            {
+                if (cb && !ssid.empty())
+                    cb(ssid);
+            },
+            divisor);
+    }
 }

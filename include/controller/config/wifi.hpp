@@ -1,32 +1,27 @@
 #pragma once
-#include "view/config/wifi.hpp"
-#include "global.hpp"
 
+#include "view/config/wifi.hpp"
+
+#include <atomic>
+#include <memory>
+#include <string>
 #include <vector>
 
 class Wifi : public VWifi
 {
-private:
-    void init_data();
-    void on_btn_redes_clicked();
-    void on_btn_regresar_clicked();
-    void on_show_map_wifi();
-    void on_list_box_wifi_row_activated(Gtk::ListBoxRow* row);
-    void init_dialog(const std::string &wifi_ssid);
-
-    void escanea_redes();
-
-    struct NetworkInfo {
-        std::string ssid;
-        std::string signal;
-        std::string security;
-        std::string bars;
-        bool is_connected;
-    };
-
-    std::vector<NetworkInfo> obten_datos_redes(const std::string &data);
-
 public:
-    Wifi(BaseObjectType *cobject, const Glib::RefPtr<Gtk::Builder> &refBuilder);
-    ~Wifi();
+    explicit Wifi(adw::Widget &parent);
+    ~Wifi() override;
+
+    void on_show();
+    void on_hide();
+
+private:
+    void actualiza_estado_red();
+    void escanea_redes();
+    void abrir_dialogo_password(const std::string &ssid);
+    static std::vector<NetworkInfo> parsea_redes(const std::string &data);
+
+    adw::Timer status_timer_;
+    std::shared_ptr<std::atomic<bool>> alive_ = std::make_shared<std::atomic<bool>>(true);
 };

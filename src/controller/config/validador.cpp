@@ -1,20 +1,19 @@
 #include "controller/config/validador.hpp"
+#include "core/hub_cash.hpp"
 
-DetallesValidador::DetallesValidador(/* args */)
+DetallesValidador::DetallesValidador(adw::Widget &parent)
+    : VDetallesValidador(parent)
 {
-    async_gui.dispatcher.connect(sigc::mem_fun(async_gui, &Global::Async::on_dispatcher_emit));
-    v_btn_test_coneccion.signal_clicked().connect(sigc::mem_fun(*this, &DetallesValidador::init_validadores));
+    v_btn_test_coneccion_.signal_clicked().connect([this]()
+    {
+        init_validadores();
+        adw::Toast::show("Reinicializando validadores...", 1800);
+    });
+
     init_validadores();
 }
 
-DetallesValidador::~DetallesValidador()
+void DetallesValidador::init_validadores()
 {
-}
-
-void DetallesValidador::init_validadores(void)
-{
-    auto &hub = CashHub::instance();
-    hub.inicializar_hardware();
-
-    ///@todo: Mostrar datos de información de los validadores en la GUI
+    CashHub::instance().inicializar_hardware();
 }

@@ -1,36 +1,40 @@
 #pragma once
-#include <gtkmm.h>
 
-class VWifi : public Gtk::Box
+#include "adw_lvgl.h"
+
+#include <array>
+#include <functional>
+#include <string>
+#include <vector>
+
+class VWifi
 {
-private:
-    Glib::RefPtr<Gtk::Builder> m_builder;
-
-protected:
-    Gtk::EditableLabel *v_lbl_red[5] = {nullptr, nullptr, nullptr, nullptr, nullptr};
-    Gtk::Button *v_btn_red = nullptr, *v_btn_redes, *v_btn_regresar, *v_btn_refresh = nullptr;
-    Gtk::Stack *v_stack_wifi = nullptr;
-    Gtk::ListBox /*v_list_info_red = nullptr,*/ *v_list_box_wifi = nullptr;
-    std::unique_ptr<Gtk::MessageDialog> v_dialog;
-
-    class VWifiRow : public Gtk::ListBoxRow
+public:
+    struct NetworkInfo
     {
-    public:
-        Gtk::Label *v_SSID;
-        VWifiRow(const std::string &titulo, const std::string &subtitulo);
-
-    private:
-        Gtk::Label *v_subtitulo;
-        Gtk::Image *v_image_wifi, *v_image_check;
-        Gtk::Box *v_box;
+        std::string ssid;
+        std::string signal;
+        std::string security;
+        std::string bars;
+        bool is_connected = false;
     };
 
-public:
-    VWifi(BaseObjectType *cobject, const Glib::RefPtr<Gtk::Builder> &refBuilder);
-    ~VWifi();
-};
+    explicit VWifi(adw::Widget &parent);
+    virtual ~VWifi() = default;
 
-namespace View
-{
-    extern const char *ui_wifi;
-}
+    VWifi(const VWifi &) = delete;
+    VWifi &operator=(const VWifi &) = delete;
+
+protected:
+    void poblar_redes(const std::vector<NetworkInfo> &redes,
+                      std::function<void(const std::string &ssid)> on_select);
+
+    adw::Stack v_stack_wifi_;
+    std::array<adw::ValueRow, 5> v_lbl_red_;
+    adw::Button v_btn_red_;
+    adw::Button v_btn_redes_;
+    adw::IconButton v_btn_regresar_;
+    adw::IconButton v_btn_refresh_;
+    adw::ListBox v_list_box_wifi_;
+    adw::LoadingOverlay loading_;
+};

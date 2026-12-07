@@ -1,18 +1,21 @@
 #include "model/detalle_movimiento.hpp"
-#include <map>
-#include <cmath>
-#include <cstdint>
 
-void DetalleMovimiento::insertar_detalle_movimiento(uint32_t id_log, const Glib::RefPtr<MDetalleMovimiento> &detalle)
+#include <cstdlib>
+#include <cstdint>
+#include <map>
+
+void DetalleMovimiento::insertar_detalle_movimiento(uint32_t id_log, const std::shared_ptr<MDetalleMovimiento> &detalle)
 {
     auto &db = Database::getInstance();
+    const std::string fecha_iso = detalle->m_creado_en.format_iso8601();
+
     db.sqlite3->command(
         "INSERT INTO detalle_movimientos_dinero (id_log, tipo_movimiento, denominacion, cantidad, creado_en) VALUES (?, ?, ?, ?, ?)",
         id_log,
         detalle->m_tipo_movimiento.c_str(),
         detalle->m_denominacion,
         detalle->m_cantidad,
-        detalle->m_creado_en.format_iso8601().c_str());
+        fecha_iso.c_str());
 }
 
 const std::shared_ptr<ResultMap> DetalleMovimiento::get_detalle_movimiento(uint32_t id_log)
@@ -56,23 +59,19 @@ void DetalleMovimiento::registrar_diferencias(
             continue;
 
         std::string tipo = (delta > 0) ? "entrada" : "salida";
-        uint32_t piezas = std::abs(delta);
+        uint32_t piezas = static_cast<uint32_t>(std::abs(delta));
 
         CROW_LOG_INFO << "Movimiento detectado (" << tipo << "): " << piezas
                       << " piezas de $" << denom << " (ID: " << t_id << ")";
 
-        this->insertar_detalle_movimiento
-        (
-           t_id,
-            MDetalleMovimiento::create
-            (
-                0, 
-                t_id, 
-                tipo, 
-                denom, 
+        this->insertar_detalle_movimiento(
+            static_cast<uint32_t>(t_id),
+            MDetalleMovimiento::create(
+                0,
+                static_cast<uint32_t>(t_id),
+                tipo,
+                denom,
                 piezas,
-                Glib::DateTime::create_now_local()
-            )
-        );
+                DateTime::now_local()));
     }
 }

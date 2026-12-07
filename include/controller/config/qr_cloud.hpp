@@ -1,16 +1,24 @@
 #pragma once
+
 #include "controller/cloud/cloud.h"
-#include "view/config/qr_cloud.hpp"
 #include "model/configuracion.hpp"
-#include <future>
+#include "view/config/qr_cloud.hpp"
+
+#include <atomic>
+#include <memory>
 
 class QrCloud : public VQrCloud
 {
 public:
-    QrCloud(BaseObjectType *cobject, const Glib::RefPtr<Gtk::Builder> &refBuilder);
-    ~QrCloud();
+    explicit QrCloud(adw::Widget &parent);
+    ~QrCloud() override;
+
+    void on_show();
+    void on_hide();
 
 private:
-    void on_show_map(void);
-    void on_dropdown_canal_changed();
+    void on_dropdown_canal_changed(uint32_t selected_index);
+
+    bool loading_ = false;
+    std::shared_ptr<std::atomic<bool>> alive_ = std::make_shared<std::atomic<bool>>(true);
 };

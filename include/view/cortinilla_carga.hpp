@@ -1,34 +1,50 @@
 #pragma once
 
-#include <gtkmm.h>
+#include "adw_lvgl.h"
+#include "shared/signal.hpp"
 
-class ViewCarga : public Gtk::Box
+#include <functional>
+
+class ViewCarga
 {
 public:
-    ViewCarga(BaseObjectType* cobject, const Glib::RefPtr<Gtk::Builder>& refBuilder);
-    virtual ~ViewCarga();
-
-    enum Modo {
+    enum Modo
+    {
         Tarjeta,
         Efectivo,
         Retirada
     };
 
-    void modo(Modo modo);
-    Gtk::Button* v_btn_cancel;
+    explicit ViewCarga(adw::Widget &parent);
+    virtual ~ViewCarga() = default;
 
-private:
-    Glib::RefPtr<Gtk::Builder> m_builder;
+    ViewCarga(const ViewCarga &) = delete;
+    ViewCarga &operator=(const ViewCarga &) = delete;
+    ViewCarga(ViewCarga &&) = delete;
+    ViewCarga &operator=(ViewCarga &&) = delete;
+
+    void modo(Modo m);
+    void on_show();
+
+    void set_cancel_enabled(bool enabled);
+    void set_on_cancel(std::function<void()> cb);
+
+    adw::Box &root() noexcept { return root_; }
+    const adw::Box &root() const noexcept { return root_; }
+
+    // Equivalente a v_btn_cancel->signal_clicked()
+    Signal<> signal_cancel;
 
 protected:
-    // Widgets del template
-    Gtk::Image* v_img_main;
-    Gtk::Label* v_lbl_main;
-    Gtk::Label* v_lbl_sub;
-    Gtk::Spinner* v_spinner;
-};
+    adw::Box root_;
+    lv_obj_t *icon_badge_ = nullptr;
+    adw::Label v_lbl_icon_;
+    adw::Label v_lbl_main_;
+    adw::Label v_lbl_sub_;
+    lv_obj_t *v_spinner_ = nullptr;
+    lv_obj_t *v_btn_cancel_ = nullptr;
 
-namespace View
-{
-   extern const char *ui_cortinilla_carga;
-}
+private:
+    void build_ui();
+    std::function<void()> on_cancel_cb_;
+};

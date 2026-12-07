@@ -1,31 +1,48 @@
 #include "controller/config/empresa.hpp"
-#include "empresa.hpp"
 
-Empresa::Empresa(BaseObjectType *cobject, const Glib::RefPtr<Gtk::Builder> &refBuilder) : VEmpresa(cobject, refBuilder)
+#include <algorithm>
+#include <memory>
+#include <string>
+
+Empresa::Empresa(adw::Widget &parent)
+    : VEmpresa(parent)
 {
-    signal_map().connect(sigc::mem_fun(*this, &Empresa::init_data));
+    for (size_t i = 0; i < v_list_ety_datos_.size(); ++i)
+    {
+        v_list_ety_datos_[i].signal_changed().connect([this](const std::string &)
+        {
+            if (!loading_)
+                actualiza_datos();
+        });
+    }
 
-    for (size_t i = 0; i < 5; i++)
-        v_list_ety_datos[i]->signal_changed().connect(sigc::mem_fun(*this, &Empresa::actualiza_datos));
-}
-
-Empresa::~Empresa()
-{
+    init_data();
 }
 
 void Empresa::init_data()
 {
+    loading_ = true;
     auto db = std::make_unique<Configuracion>();
     auto db_empresa = db->get_conf_data(10, 14);
 
-    for (size_t i = 0; i < db_empresa->get_n_items(); i++)
-        v_list_ety_datos[i]->set_text(db_empresa->get_item(i)->m_valor);
+    const size_t count = std::min(db_empresa.size(), v_list_ety_datos_.size());
+    for (size_t i = 0; i < count; ++i)
+    {
+        if (db_empresa[i])
+            v_list_ety_datos_[i].set_text(db_empresa[i]->m_valor);
+    }
+    loading_ = false;
 }
 
 void Empresa::actualiza_datos()
 {
     auto db = std::make_unique<Configuracion>();
 
-    for (size_t i = 0; i < 5; i++)
-        db->update_conf(MConfiguracion::create(i + 10, std::to_string(i) + " - Datos Empresa",v_list_ety_datos[i]->get_text())); 
+    for (size_t i = 0; i < v_list_ety_datos_.size(); ++i)
+    {
+        db->update_conf(MConfiguracion::create(
+            i + 10,
+            std::to_string(i) + " - Datos Empresa",
+            v_list_ety_datos_[i].get_text()));
+    }
 }

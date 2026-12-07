@@ -1,46 +1,67 @@
 #pragma once
-#include <iostream>
-#include <gtkmm.h>
+
+#include "adw_lvgl.h"
+#include "model/configuracion.hpp"
+#include "shared/global.hpp"
+
+#include <cstdint>
+#include <functional>
+#include <string>
 #include <vector>
-#include <atomic>
-#include <chrono>
-#include <thread>
 
-#include "configuracion.hpp"
-#include "global.hpp"
-
-class VCarrousel : public Gtk::Stack
+class VCarrousel
 {
-private:
-    
-    std::vector<std::unique_ptr<Gtk::Image>> vec_pages;
-    size_t mili_seconds_move;
-    int count_click_image = 0;
-    bool mueve_carrousel();
-    void obtener_tiempo_carrousel();
-    void on_dropdown_directory_time_selected();
-    void on_img_clicked();
-    void init(void);
-
+public:
     enum class DropdownTime
     {
-        NONE,
+        NONE = 0,
         FIVE,
         TEN,
         FIFTEEN,
         THIRTY,
         ONE_MIN
     };
-public:
-    VCarrousel(/* args */);
+
+    explicit VCarrousel(adw::Widget &parent);
     ~VCarrousel();
 
-    void clear_pages();
-    void init_imgs(void);
+    VCarrousel(const VCarrousel &) = delete;
+    VCarrousel &operator=(const VCarrousel &) = delete;
 
-    void set_image_pages(const std::vector<Gtk::Image*> &vec_images);
-    size_t &property_miliseconds_move(void){return this->mili_seconds_move;}
-    std::vector<std::string> listar_contenido(const std::string& ruta_carpeta);
+    adw::Widget &root() noexcept { return carousel_; }
+    const adw::Widget &root() const noexcept { return carousel_; }
+
+    // Recarga carpeta e intervalo desde BD (ids 8 y 9) y actualiza Global::Widget::default_home
+    void init();
+    void reload() { init(); }
+
+    void set_on_exit(std::function<void()> cb);
+    void set_interval(DropdownTime option);
+    void set_interval_ms(uint32_t ms);
+
+    void clear_pages();
+    void load_from_folder(const std::string &ruta_carpeta, const std::string &drive_prefix = "");
+
+    void start();
+    void stop();
+    void next();
+
+    bool should_start_in_carrousel() const noexcept;
+    size_t count() const noexcept { return carousel_.count(); }
+    uint32_t &property_miliseconds_move() noexcept { return interval_ms_; }
+
+    static std::vector<std::string> listar_contenido(const std::string &ruta_carpeta);
+
+private:
+    void apply_autoplay();
+    void obtener_tiempo_carrousel();
+    void on_img_clicked();
+
+    adw::Carousel carousel_;
+    std::function<void()> on_exit_;
+    uint32_t interval_ms_ = 0;
+    uint32_t last_tap_tick_ = 0;
+    int count_click_image_ = 0;
 };
 
 namespace Global
@@ -49,5 +70,5 @@ namespace Global
     {
         extern std::string default_home;
         extern VCarrousel *v_carrousel;
-    }
-}
+    } // namespace Widget
+} // namespace Global

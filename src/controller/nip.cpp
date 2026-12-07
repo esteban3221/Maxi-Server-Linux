@@ -1,35 +1,45 @@
 #include "controller/nip.hpp"
-#include "carrousel.hpp"
+#include "ui/view_stack.hpp"
+#include "view/carrousel.hpp"
 
-Nip::Nip(BaseObjectType *cobject, const Glib::RefPtr<Gtk::Builder> &refBuilder) : VBaseNip(cobject, refBuilder) 
-{
-}
+#include <memory>
 
-Nip::~Nip()
+Nip::Nip(adw::Widget &parent)
+    : VBaseNip(parent)
 {
 }
 
 void Nip::on_btn_nip_enter()
 {
     auto db_conf = std::make_unique<Configuracion>();
-    auto data = db_conf->get_conf_data(100,100);
+    auto data = db_conf->get_conf_data(100, 100);
 
-    if(data->get_item(0)->m_valor == v_ety_pin->get_text())
+    if (!data.empty() && data[0] && data[0]->m_valor == get_pin())
     {
-        Global::Widget::v_main_stack->set_visible_child("5");
-        v_ety_pin->property_placeholder_text() = "Ingrese NIP";
-        v_ety_pin->set_css_classes({"entry","title-1"});
+        clear();
+        if (Global::Widget::v_main_stack)
+        {
+            if (!Global::Widget::v_main_stack->set_visible_child("5"))
+            {
+                adw::Toast::show("NIP correcto (vista Config \"5\" pendiente)", 2200);
+            }
+        }
     }
     else
     {
-        v_ety_pin->property_placeholder_text() = "Error";
-        v_ety_pin->set_css_classes({"error","title-1"});
+        clear();
+        mostrar_error("NIP incorrecto");
     }
-    
-    v_ety_pin->set_text("");
 }
 
 void Nip::on_btn_nip_back()
 {
-    Global::Widget::v_main_stack->set_visible_child(Global::Widget::default_home);
+    clear();
+    if (Global::Widget::v_main_stack)
+    {
+        const auto &destino = Global::Widget::default_home.empty()
+                                  ? std::string("0")
+                                  : Global::Widget::default_home;
+        Global::Widget::v_main_stack->set_visible_child(destino);
+    }
 }

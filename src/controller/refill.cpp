@@ -1,159 +1,103 @@
 #include "controller/refill.hpp"
+#include "controller/session.hpp"
+#include "shared/global.hpp"
+#include "ui/view_stack.hpp"
+#include "view/cortinilla_carga.hpp"
+#include "view/carrousel.hpp"
 
-Refill::Refill(BaseObjectType *cobject, const Glib::RefPtr<Gtk::Builder> &refBuilder, crow::SimpleApp &app) : VRefill(cobject, refBuilder)
+#include <iostream>
+
+Refill::Refill(adw::Widget &parent, IHttpServer &server)
+    : VRefill(parent)
 {
-    init_data(v_tree_reciclador_monedas, "Level_Coin");
-    init_data(v_tree_reciclador_billetes, "Level_Bill");
+    set_on_detener([this]() { deten(); });
 
-    this->signal_map().connect(sigc::mem_fun(*this, &Refill::on_show_map));
-    v_btn_deten->signal_clicked().connect(sigc::mem_fun(*this, &Refill::deten));
+    server.route(HttpMethod::POST, "/accion/inicia_refill",         [this](const HttpRequest &r) { return inicia(r); });
+    server.route(HttpMethod::GET,  "/accion/deten_refill",          [this](const HttpRequest &r) { return deten_remoto(r); });
+    server.route(HttpMethod::POST, "/validadores/update_imovilidad",[this](const HttpRequest &r) { return update_imovilidad(r); });
+    server.route(HttpMethod::POST, "/validador/transpaso",          [this](const HttpRequest &r) { return transpaso(r); });
+    server.route(HttpMethod::POST, "/validador/retirada",           [this](const HttpRequest &r) { return retirada(r); });
 
-    CROW_ROUTE(app, "/accion/inicia_refill").methods("POST"_method)(sigc::mem_fun(*this, &Refill::inicia));
-    CROW_ROUTE(app, "/accion/deten_refill").methods("GET"_method)(sigc::mem_fun(*this, &Refill::deten_remoto));
-    CROW_ROUTE(app, "/validadores/update_imovilidad").methods("POST"_method)(sigc::mem_fun(*this, &Refill::update_imovilidad));
-
-    CROW_ROUTE(app, "/validador/transpaso").methods("POST"_method)(sigc::mem_fun(*this, &Refill::transpaso));
-    CROW_ROUTE(app, "/validador/retirada").methods("POST"_method)(sigc::mem_fun(*this, &Refill::retirada));
-
-    CROW_WEBSOCKET_ROUTE(app, "/ws/refill")
-        .onopen(sigc::mem_fun(*this, &Refill::on_wb_socket_open))
-        .onclose(sigc::mem_fun(*this, &Refill::on_wb_socket_close))
-        .onmessage(sigc::mem_fun(*this, &Refill::on_wb_socket_message));
+    server.ws_route("/ws/refill", {
+        .on_open    = [this](IWebSocketConnection &c) { on_wb_socket_open(c); },
+        .on_close   = [this](IWebSocketConnection &c, const std::string &r, uint16_t code) { on_wb_socket_close(c, r, code); },
+        .on_message = [this](IWebSocketConnection &c, const std::string &d, bool b) { on_wb_socket_message(c, d, b); }
+    });
 }
 
-Refill::~Refill()
+void Refill::on_show()
 {
-}
-
-void Refill::init_data(Gtk::ColumnView *vcolumn, const std::string &tabla)
-{
-    auto level = std::make_unique<LevelCash>(tabla);
-    auto m_list = level->get_level_cash();
-    auto selection_model = Gtk::SingleSelection::create(m_list);
-
-    vcolumn->set_model(selection_model);
-    vcolumn->add_css_class("data-table");
-
+    auto map = hub_.obten_niveles_actuales_for_all();
     {
-        auto factory = Gtk::SignalListItemFactory::create();
-        factory->signal_setup().connect(sigc::mem_fun(*this, &Refill::on_setup_label));
-        factory->signal_bind().connect(sigc::mem_fun(*this, &Refill::on_bind_deno));
-        auto column = Gtk::ColumnViewColumn::create("Denominacion", factory);
-        vcolumn->append_column(column);
-    }
+        std::lock_guard<std::mutex> lock(mtx_data_);
+        monedas_.clear();
+        billetes_.clear();
 
-    if (tabla == "Level_Bill")
-    {
-        auto factory = Gtk::SignalListItemFactory::create();
-        factory->signal_setup().connect(sigc::mem_fun(*this, &Refill::on_setup_label));
-        factory->signal_bind().connect(sigc::mem_fun(*this, &Refill::on_bind_alm));
-        column_cassette = Gtk::ColumnViewColumn::create("Casette", factory);
-        column_cassette->set_expand(true);
-        vcolumn->append_column(column_cassette);
-    }
-
-    {
-        auto factory = Gtk::SignalListItemFactory::create();
-        factory->signal_setup().connect(sigc::mem_fun(*this, &Refill::on_setup_label));
-        factory->signal_bind().connect(sigc::mem_fun(*this, &Refill::on_bind_recy));
-        auto column = Gtk::ColumnViewColumn::create("Recylador", factory);
-        column->set_expand(true);
-        vcolumn->append_column(column);
-    }
-
-    {
-        auto factory = Gtk::SignalListItemFactory::create();
-        factory->signal_setup().connect(sigc::mem_fun(*this, &Refill::on_setup_label));
-        factory->signal_bind().connect(sigc::mem_fun(*this, &Refill::on_bind_inmo));
-        auto column = Gtk::ColumnViewColumn::create("Inmovilidad", factory);
-        column->set_expand(true);
-        vcolumn->append_column(column);
-    }
-
-    {
-        auto factory = Gtk::SignalListItemFactory::create();
-        factory->signal_setup().connect(sigc::mem_fun(*this, &Refill::on_setup_label));
-        factory->signal_bind().connect(sigc::mem_fun(*this, &Refill::on_bind_ingreso));
-        auto column = Gtk::ColumnViewColumn::create("Ingreso", factory);
-        vcolumn->append_column(column);
-    }
-}
-
-void Refill::on_show_map()
-{
-    Glib::signal_idle().connect_once([this]()
-    {
-        auto map = hub.obten_niveles_actuales_for_all();
-        size_t total = 0;
-
-        for (auto const &[device_id, snapshot] : map)
+        for (const auto &[device_id, snapshot] : map)
         {
-            bool es_moneda = (snapshot.type == ffi::DeviceType::Coin);
-            std::string type_str = es_moneda ? "COIN" : "BILL";
-            auto selection = es_moneda ? v_tree_reciclador_monedas->get_model() : v_tree_reciclador_billetes->get_model();
-            auto single = std::dynamic_pointer_cast<Gtk::SingleSelection>(selection);
-            auto list_store = std::dynamic_pointer_cast<Gio::ListStore<MLevelCash>>(single->get_model());
+            const bool es_moneda = (snapshot.type == ffi::DeviceType::Coin);
+            auto level_db = std::make_unique<LevelCash>(es_moneda ? "Level_Coin" : "Level_Bill")->get_level_cash();
+            auto &dest = es_moneda ? monedas_ : billetes_;
 
-            list_store->remove_all();
-
-            auto level = std::make_unique<LevelCash>(es_moneda ? "Level_Coin" : "Level_Bill")->get_level_cash();
-
-            for (size_t i = 0; i < snapshot.levels.size() && i < level->get_n_items(); i++)
+            for (size_t i = 0; i < snapshot.levels.size() && i < level_db.size(); ++i)
             {
                 const auto &lvl = snapshot.levels[i];
-                list_store->append(MLevelCash::create(
+                dest.push_back(MLevelCash::create(
                     lvl.value_pesos,
                     lvl.stored_in_cashbox,
                     lvl.stored_in_payout,
-                    level->get_item(i)->m_nivel_inmo_min,
-                    level->get_item(i)->m_nivel_inmo,
-                    level->get_item(i)->m_nivel_inmo_max,
-                    0
-                ));
+                    level_db[i]->m_nivel_inmo_min,
+                    level_db[i]->m_nivel_inmo,
+                    level_db[i]->m_nivel_inmo_max,
+                    0));
             }
-
-            total += calcula_total(type_str, list_store);
         }
+    }
 
-        v_lbl_total->set_text(Glib::ustring::format(total));
+    adw::UiDispatcher::post([this]()
+    {
+        std::vector<std::shared_ptr<MLevelCash>> mon_copy, bil_copy;
+        {
+            std::lock_guard<std::mutex> lock(mtx_data_);
+            mon_copy = monedas_;
+            bil_copy = billetes_;
+        }
+        set_estado_activo(true);
+        render_monedas(mon_copy);
+        render_billetes(bil_copy);
+        refresca_totales_ui();
     });
+}
+
+void Refill::refresca_totales_ui()
+{
+    double total_mon = 0.0, parcial_mon = 0.0;
+    double total_bil = 0.0, parcial_bil = 0.0;
+
+    std::lock_guard<std::mutex> lock(mtx_data_);
+    for (const auto &m : monedas_)
+    {
+        if (!m) continue;
+        total_mon += static_cast<double>(m->m_cant_recy) * m->m_denominacion;
+        parcial_mon += static_cast<double>(m->m_ingreso) * m->m_denominacion;
+    }
+    for (const auto &b : billetes_)
+    {
+        if (!b) continue;
+        total_bil += static_cast<double>(b->m_cant_alm + b->m_cant_recy) * b->m_denominacion;
+        parcial_bil += static_cast<double>(b->m_ingreso) * b->m_denominacion;
+    }
+
+    set_totales(total_mon + total_bil, total_mon, parcial_mon, total_bil, parcial_bil);
 }
 
 void Refill::on_cancela_retirada()
 {
-    Global::Widget::v_view_carga->v_btn_cancel->set_sensitive(false);
     {
-        std::lock_guard<std::mutex> lock(mtx_espera);
-        transaccion_terminada = true;
+        std::lock_guard<std::mutex> lock(mtx_espera_);
+        transaccion_terminada_ = true;
     }
-    cv_finalizado.notify_one();
-}
-
-size_t Refill::calcula_total(const std::string &type, const std::shared_ptr<Gio::ListStore<MLevelCash>> &list_store)
-{
-    size_t total = 0;
-    size_t parcial = 0;
-
-    auto label_total = type == "COIN" ? v_lbl_total_monedas : v_lbl_total_billetes;
-    auto label_parcial = type == "COIN" ? v_lbl_total_parcial_monedas : v_lbl_total_parcial_billetes;
-
-    for (size_t i = 0; i < list_store->get_n_items(); i++)
-    {
-        auto m_list = list_store->get_typed_object<const MLevelCash>(i);
-
-        total += type == "COIN" ? 0 : m_list->m_cant_alm * m_list->m_denominacion;
-        total += m_list->m_cant_recy * m_list->m_denominacion;
-
-        parcial += m_list->m_ingreso * m_list->m_denominacion;
-    }
-
-    Glib::signal_idle().connect_once([this, total, parcial, label_total, label_parcial]()
-    {
-        label_total->set_text(Glib::ustring::format(total));
-        label_parcial->set_text(Glib::ustring::format(parcial));
-    });
-
-    return total;
+    cv_finalizado_.notify_one();
 }
 
 void Refill::on_credit(const ffi::CashEvent &ev)
@@ -163,48 +107,48 @@ void Refill::on_credit(const ffi::CashEvent &ev)
     const std::string type = es_moneda ? "COIN" : "BILL";
     const auto credito = ev.value_pesos;
 
-    auto selection = es_moneda ? v_tree_reciclador_monedas->get_model() : v_tree_reciclador_billetes->get_model();
-    auto single = std::dynamic_pointer_cast<Gtk::SingleSelection>(selection);
-    auto list_store = std::dynamic_pointer_cast<Gio::ListStore<MLevelCash>>(single->get_model());
-    bool encontrado = false;
+    std::shared_ptr<MLevelCash> item_encontrado;
+    size_t idx_encontrado = 0;
 
-    std::shared_ptr<MLevelCash> item_encontrado = nullptr;
-    size_t index_encontrado = 0;
-
-    for (size_t i = 0; i < list_store->get_n_items(); i++)
     {
-        auto item = list_store->get_item(i);
-        if (item->m_denominacion == credito)
+        std::lock_guard<std::mutex> lock(mtx_data_);
+        auto &lista = es_moneda ? monedas_ : billetes_;
+        for (size_t i = 0; i < lista.size(); ++i)
         {
-            encontrado = true;
-            item_encontrado = item;
-            index_encontrado = i;
-            break;
+            if (lista[i] && lista[i]->m_denominacion == credito)
+            {
+                item_encontrado = lista[i];
+                idx_encontrado = i;
+                break;
+            }
         }
     }
 
-    if (encontrado)
+    if (item_encontrado)
     {
         if (item_encontrado->m_cant_recy < item_encontrado->m_nivel_inmo)
         {
-            hub.aceptar_escrow(device_id);
+            hub_.aceptar_escrow(device_id);
             item_encontrado->m_cant_recy++;
             item_encontrado->m_ingreso++;
-            t_log->m_ingreso += credito;
-            log.update_log(t_log);
+            t_log_->m_ingreso += credito;
+            log_.update_log(t_log_);
             envia_mensaje_wb(type, item_encontrado);
         }
-        else if (type == "BILL")
+        else if (!es_moneda)
         {
-            if (!hub.rechazar_escrow(device_id))
+            if (!hub_.rechazar_escrow(device_id))
             {
-                CROW_LOG_ERROR << "Error al devolver billete desde el dispositivo " << device_id << ": $" << credito;
-                Global::System::showNotify("Refill", ("No se pudo devolver el billete de " + std::to_string(credito) + " desde el dispositivo " + device_id).c_str(), "dialog-error");
+                std::cerr << "[ERROR] No se pudo devolver billete de $" << credito << " en " << device_id << '\n';
+                Global::System::showNotify(
+                    "Refill",
+                    ("No se pudo devolver el billete de $" + std::to_string(credito) + " en " + device_id).c_str(),
+                    "dialog-error");
 
                 item_encontrado->m_cant_alm++;
                 item_encontrado->m_ingreso++;
-                t_log->m_ingreso += credito;
-                log.update_log(t_log);
+                t_log_->m_ingreso += credito;
+                log_.update_log(t_log_);
                 envia_mensaje_wb(type, item_encontrado);
             }
         }
@@ -212,48 +156,53 @@ void Refill::on_credit(const ffi::CashEvent &ev)
         {
             item_encontrado->m_cant_recy++;
             item_encontrado->m_ingreso++;
-            t_log->m_ingreso += credito;
-            log.update_log(t_log);
+            t_log_->m_ingreso += credito;
+            log_.update_log(t_log_);
             envia_mensaje_wb(type, item_encontrado);
         }
 
-        Glib::signal_idle().connect_once([this, item_encontrado, index_encontrado, list_store, single, type]()
+        adw::UiDispatcher::post([this, es_moneda, idx_encontrado, item_encontrado]()
         {
-            list_store->remove(index_encontrado);
-            list_store->insert(index_encontrado, item_encontrado);
-            single->select_item(index_encontrado, true);
-
-            size_t total = calcula_total(type, list_store);
-            v_lbl_total->set_text(Glib::ustring::format(total));
+            if (es_moneda)
+                update_moneda_row(idx_encontrado, item_encontrado, true);
+            else
+                update_billete_row(idx_encontrado, item_encontrado, true);
+            refresca_totales_ui();
         });
     }
-    else if (type == "COIN")
+    else if (es_moneda)
     {
-        t_log->m_ingreso += credito;
-        log.update_log(t_log);
-
-        Glib::signal_idle().connect_once([credito]()
+        t_log_->m_ingreso += credito;
+        log_.update_log(t_log_);
+        adw::UiDispatcher::post([credito]()
         {
-            Global::System::showNotify("Denominación apilada", ("La denominación " + std::to_string(credito) + " no es posible contabilizar.").c_str(), "dialog-warning");
+            Global::System::showNotify(
+                "Denominación apilada",
+                ("La denominación " + std::to_string(credito) + " no es posible contabilizar.").c_str(),
+                "dialog-warning");
         });
     }
 }
 
-void Refill::envia_mensaje_wb(const std::string &device, const Glib::RefPtr<MLevelCash> &item)
+void Refill::envia_mensaje_wb(const std::string &device, const std::shared_ptr<MLevelCash> &item)
 {
-    if (not conn_)
+    if (!conn_ || !item)
         return;
 
-    crow::json::wvalue json_ws;
-    json_ws[device] = crow::json::wvalue::list();
+    Json obj = Json::object();
+    obj.set("Denominacion", item->m_denominacion)
+       .set("Almacenado", item->m_cant_alm)
+       .set("Recyclador", item->m_cant_recy)
+       .set("Inmovilidad_Min", item->m_nivel_inmo_min)
+       .set("Inmovilidad", item->m_nivel_inmo)
+       .set("Inmovilidad_Max", item->m_nivel_inmo_max)
+       .set("Ingreso", item->m_ingreso);
 
-    json_ws[device][0]["Denominacion"] = item->m_denominacion;
-    json_ws[device][0]["Almacenado"] = item->m_cant_alm;
-    json_ws[device][0]["Recyclador"] = item->m_cant_recy;
-    json_ws[device][0]["Inmovilidad_Min"] = item->m_nivel_inmo_min;
-    json_ws[device][0]["Inmovilidad"] = item->m_nivel_inmo;
-    json_ws[device][0]["Inmovilidad_Max"] = item->m_nivel_inmo_max;
-    json_ws[device][0]["Ingreso"] = item->m_ingreso;
+    Json arr = Json::array();
+    arr.push_back(std::move(obj));
+
+    Json json_ws = Json::object();
+    json_ws.set(device.c_str(), std::move(arr));
 
     conn_->send_text(json_ws.dump());
 }
@@ -261,224 +210,219 @@ void Refill::envia_mensaje_wb(const std::string &device, const Glib::RefPtr<MLev
 void Refill::on_error(const std::string &device, const std::string &error)
 {
     if (error == "CASHBOX_REMOVED")
+    {
         Global::System::showNotify("Retirada", ("Cassette retirado en el dispositivo: " + device).c_str(), "dialog-information");
+    }
     else if (error == "CASHBOX_REPLACED")
     {
-        cashbox_level = 0;
-        hub.detiene_poll_for_all(-1);
-        auto niveles = hub.get_nivel_actual_by_id(device);
+        cashbox_level_ = 0;
+        hub_.detiene_poll_for_all(-1);
+        auto niveles = hub_.get_nivel_actual_by_id(device);
 
         for (const auto &lvl : niveles)
-            cashbox_level += lvl.value_pesos * lvl.stored_in_cashbox;
+            cashbox_level_ += lvl.value_pesos * lvl.stored_in_cashbox;
 
-        hub.limpiar_cashbox(device);
-        hub.get_nivel_actual_by_id(device);
+        hub_.limpiar_cashbox(device);
+        hub_.get_nivel_actual_by_id(device);
 
         {
-            std::lock_guard<std::mutex> lock(mtx_espera);
-            transaccion_terminada = true;
+            std::lock_guard<std::mutex> lock(mtx_espera_);
+            transaccion_terminada_ = true;
         }
-
-        cv_finalizado.notify_one();
+        cv_finalizado_.notify_one();
     }
-    else
+    else if (t_log_)
     {
-        t_log->m_estatus = error;
-        log.update_log(t_log);
+        t_log_->m_estatus = error;
+        log_.update_log(t_log_);
     }
 }
 
-crow::response Refill::deten_remoto(const crow::request &req)
+HttpResponse Refill::deten_remoto(const HttpRequest &)
 {
     deten();
-    return crow::response(200);
+    return HttpResponse::ok();
 }
 
-crow::response Refill::inicia(const crow::request &req)
+HttpResponse Refill::inicia(const HttpRequest &req)
 {
     Sesion::valida_autorizacion(req, Global::User::Rol::Carga);
-    reset_log(crow::json::load(req.body));
+    reset_log(Json::parse(req.body));
 
     Conf conf;
     conf.habilita_recolector = true;
     conf.auto_acepta_credito = false;
     conf.habilita_salida_credito = true;
 
-    try
+    const bool puede_cassette = Sesion::tiene_permiso(req, Global::User::Rol::Retirar_Casette);
+    adw::UiDispatcher::post([this, puede_cassette]()
     {
-        Sesion::valida_autorizacion(req, Global::User::Rol::Retirar_Casette);
-        Glib::signal_idle().connect_once([this]() { column_cassette->set_visible(true); });
-    }
-    catch (const std::exception &e)
-    {
-        Glib::signal_idle().connect_once([this]() { column_cassette->property_visible() = false; });
-        std::cerr << e.what() << '\n';
-    }
+        set_mostrar_cassette(puede_cassette);
+    });
 
-    hub.inicia_for_all(conf);
-    hub.inicia_poll_for_all();
+    hub_.inicia_for_all(conf);
+    hub_.inicia_poll_for_all();
 
-    Glib::signal_idle().connect_once([this]()
+    adw::UiDispatcher::post([]()
     {
-        Global::Widget::v_main_stack->set_visible_child(*this);
+        if (Global::Widget::v_main_stack)
+            Global::Widget::v_main_stack->set_visible_child("4");
     });
 
     {
-        std::unique_lock<std::mutex> lock(mtx_espera);
-        cv_finalizado.wait(lock, [this] { return transaccion_terminada; });
+        std::unique_lock<std::mutex> lock(mtx_espera_);
+        cv_finalizado_.wait(lock, [this] { return transaccion_terminada_; });
     }
 
-    hub.detiene_for_all();
-    hub.on_credito().clear();
-    hub.on_error().clear();
+    hub_.detiene_for_all();
+    hub_.on_credito().clear();
+    hub_.on_error().clear();
 
-    Glib::signal_idle().connect_once([this]()
+    adw::UiDispatcher::post([]()
     {
-        Global::Widget::v_main_stack->set_visible_child(Global::Widget::default_home);
+        if (Global::Widget::v_main_stack)
+            Global::Widget::v_main_stack->set_visible_child(Global::Widget::default_home);
     });
 
-    return crow::response(Log::json_ticket(t_log));
+    return HttpResponse::ok(Log::json_ticket(t_log_));
 }
 
-crow::response Refill::update_imovilidad(const crow::request &req)
+HttpResponse Refill::update_imovilidad(const HttpRequest &req)
 {
     Sesion::valida_autorizacion(req, Global::User::Rol::Fianza);
-    auto data = crow::json::load(req.body);
+    Json data = Json::parse(req.body);
+    if (!data.is_object())
+        return HttpResponse::error(400, "JSON invalido");
 
-    auto denominacion = data["denominacion"].i();
-    auto nivel_inmo_min = data["nivel_inmo_min"].i();
-    auto nivel_inmo = data["nivel_inmo"].i();
-    auto nivel_inmo_max = data["nivel_inmo_max"].i();
+    const auto denominacion = static_cast<int>(data.get_int("denominacion"));
+    const auto nivel_inmo_min = static_cast<int>(data.get_int("nivel_inmo_min"));
+    const auto nivel_inmo = static_cast<int>(data.get_int("nivel_inmo"));
+    const auto nivel_inmo_max = static_cast<int>(data.get_int("nivel_inmo_max"));
 
-    auto bd = denominacion > 10 ? std::make_unique<LevelCash>("Level_Bill") : std::make_unique<LevelCash>("Level_Coin");
+    auto bd = (denominacion > 10)
+                  ? std::make_unique<LevelCash>("Level_Bill")
+                  : std::make_unique<LevelCash>("Level_Coin");
     bd->update_nivel_inmo(denominacion, nivel_inmo_min, nivel_inmo, nivel_inmo_max);
-    return crow::response();
+    return HttpResponse::ok();
 }
 
-crow::response Refill::transpaso(const crow::request &req)
+HttpResponse Refill::transpaso(const HttpRequest &)
 {
-    return {};
+    return HttpResponse::ok();
 }
 
-sigc::connection conn;
-crow::response Refill::retirada(const crow::request &req)
+HttpResponse Refill::retirada(const HttpRequest &req)
 {
-    static bool boton_conectado = false;
-
-    if (!boton_conectado)
-    {
-        Global::Widget::v_view_carga->v_btn_cancel->signal_clicked().connect(
-            sigc::mem_fun(*this, &Refill::on_cancela_retirada));
-        boton_conectado = true;
-    }
-
     try
     {
         Sesion::valida_autorizacion(req, Global::User::Rol::Retirar_Casette);
-        hub.on_error().connect(sigc::mem_fun(*this, &Refill::on_error));
-        transaccion_terminada = false;
-        cashbox_level = 0;
+        hub_.on_error().connect([this](const std::string &d, const std::string &e) { on_error(d, e); });
+        transaccion_terminada_ = false;
+        cashbox_level_ = 0;
 
-        t_log = MLog::create(0, Global::User::id, "Retirada de Casette", "", "EFECTIVO", 0, 0, cashbox_level, "Creacion de evento", Glib::DateTime::create_now_local());
-        t_log->m_id = log.insert_log(t_log);
+        t_log_ = MLog::create(
+            0, Global::User::id, "Retirada de Casette", "", "EFECTIVO",
+            0, 0, cashbox_level_, "Creacion de evento", DateTime::now_local());
+        t_log_->m_id = log_.insert_log(t_log_);
 
-        Glib::signal_idle().connect_once([this]()
+        adw::UiDispatcher::post([this]()
         {
-            Global::Widget::v_main_stack->set_visible_child("12");
-            Global::Widget::v_view_carga->modo(Global::Widget::v_view_carga->Modo::Retirada);
+            if (Global::Widget::v_main_stack)
+                Global::Widget::v_main_stack->set_visible_child("12");
+            if (Global::Widget::v_view_carga)
+            {
+                Global::Widget::v_view_carga->modo(ViewCarga::Modo::Retirada);
+                Global::Widget::v_view_carga->set_on_cancel([this]() { on_cancela_retirada(); });
+            }
         });
 
-        hub.inicia_for_all();
-        hub.inicia_poll_for_all();
+        hub_.inicia_for_all();
+        hub_.inicia_poll_for_all();
 
         {
-            std::unique_lock<std::mutex> lock(mtx_espera);
-            cv_finalizado.wait(lock, [this] { return transaccion_terminada; });
-            conn.disconnect();
+            std::unique_lock<std::mutex> lock(mtx_espera_);
+            cv_finalizado_.wait(lock, [this] { return transaccion_terminada_; });
         }
 
-        t_log->m_estatus = "Completado";
-        t_log->m_fecha = Glib::DateTime::create_now_local();
-        t_log->m_total = cashbox_level;
-        log.update_log(t_log);
+        t_log_->m_estatus = "Completado";
+        t_log_->m_fecha = DateTime::now_local();
+        t_log_->m_total = cashbox_level_;
+        log_.update_log(t_log_);
 
-        hub.detiene_for_all();
-        Glib::signal_idle().connect_once([this]()
+        hub_.detiene_for_all();
+        hub_.on_error().clear();
+
+        adw::UiDispatcher::post([]()
         {
-            Global::Widget::v_main_stack->set_visible_child(Global::Widget::default_home);
+            if (Global::Widget::v_view_carga)
+                Global::Widget::v_view_carga->set_on_cancel(nullptr);
+            if (Global::Widget::v_main_stack)
+                Global::Widget::v_main_stack->set_visible_child(Global::Widget::default_home);
         });
-        conn.disconnect();
 
-        return crow::response(200, Log::json_ticket(t_log));
+        return HttpResponse::ok(Log::json_ticket(t_log_));
     }
     catch (const std::exception &e)
     {
-        hub.detiene_for_all();
-        Glib::signal_idle().connect_once([this]()
+        hub_.detiene_for_all();
+        hub_.on_error().clear();
+        adw::UiDispatcher::post([]()
         {
-            Global::Widget::v_main_stack->set_visible_child(Global::Widget::default_home);
+            if (Global::Widget::v_view_carga)
+                Global::Widget::v_view_carga->set_on_cancel(nullptr);
+            if (Global::Widget::v_main_stack)
+                Global::Widget::v_main_stack->set_visible_child(Global::Widget::default_home);
         });
-        conn.disconnect();
-        CROW_LOG_ERROR << e.what();
-        return crow::response(500, std::string("Error: ") + e.what());
+        std::cerr << "[ERROR] Retirada: " << e.what() << '\n';
+        return HttpResponse::error(500, e.what());
     }
 }
 
 void Refill::deten()
 {
-    hub.detiene_poll_for_all(t_log->m_id);
+    if (t_log_)
+        hub_.detiene_poll_for_all(t_log_->m_id);
+
+    adw::UiDispatcher::post([this]() { set_estado_activo(false); });
 
     {
-        std::lock_guard<std::mutex> lock(mtx_espera);
-        transaccion_terminada = true;
+        std::lock_guard<std::mutex> lock(mtx_espera_);
+        transaccion_terminada_ = true;
     }
-
-    cv_finalizado.notify_one();
+    cv_finalizado_.notify_one();
 }
 
-void Refill::reset_log(const crow::json::rvalue &param)
+void Refill::reset_log(const Json &)
 {
-    transaccion_terminada = cancelado = false;
-    hub.on_credito().connect(sigc::mem_fun(*this, &Refill::on_credit));
-    hub.on_error().connect(sigc::mem_fun(*this, &Refill::on_error));
+    transaccion_terminada_ = cancelado_ = false;
+    hub_.on_credito().connect([this](const ffi::CashEvent &ev) { on_credit(ev); });
+    hub_.on_error().connect([this](const std::string &d, const std::string &e) { on_error(d, e); });
 
-    t_log = MLog::create(
-        0,
-        Global::User::id,
-        "Refill",
-        "",
-        "EFECTIVO",
-        0,
-        0,
-        0,
-        "Exito.",
-        Glib::DateTime::create_now_local());
-
-    t_log->m_id = log.insert_log(t_log);
+    t_log_ = MLog::create(
+        0, Global::User::id, "Refill", "", "EFECTIVO",
+        0, 0, 0, "Exito.", DateTime::now_local());
+    t_log_->m_id = log_.insert_log(t_log_);
 }
 
-void Refill::on_wb_socket_open(crow::websocket::connection &conn)
+void Refill::on_wb_socket_open(IWebSocketConnection &conn)
 {
-    CROW_LOG_INFO << "WebSocket connection opened: " << conn.get_remote_ip();
+    std::cout << "[WS Refill] Conectado\n";
     conn_ = &conn;
 }
 
-void Refill::on_wb_socket_close(crow::websocket::connection &conn, const std::string &reason, uint16_t code)
+void Refill::on_wb_socket_close(IWebSocketConnection &conn, const std::string &reason, uint16_t code)
 {
-    CROW_LOG_INFO << "WebSocket connection closed: " << conn.get_remote_ip()
-                  << " Reason: " << reason
-                  << " Code: " << code;
+    std::cout << "[WS Refill] Cerrado (" << code << "): " << reason << '\n';
     if (conn_ == &conn)
         conn_ = nullptr;
 }
 
-void Refill::on_wb_socket_message(crow::websocket::connection &conn, const std::string &data, bool is_binary)
+void Refill::on_wb_socket_message(IWebSocketConnection &conn, const std::string &data, bool)
 {
-    auto json_data = crow::json::load(data);
-    if (json_data.has("action") && json_data["action"] == "detener")
+    Json json_data = Json::parse(data);
+    if (json_data.is_object() && json_data.get_string("action") == "detener")
     {
         deten();
         conn.send_text(R"({"status":"detenido"})");
-        return;
     }
 }

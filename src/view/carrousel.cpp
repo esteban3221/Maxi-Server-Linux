@@ -1,165 +1,223 @@
-#include "carrousel.hpp"
+#include "view/carrousel.hpp"
+#include "ui/view_stack.hpp"
 
-VCarrousel::VCarrousel(/* args */)
-{
-    set_transition_type(Gtk::StackTransitionType::ROTATE_LEFT_RIGHT);
-    set_transition_duration(1000);
-    property_hexpand() = true;
-    property_vexpand() = true;
-    obtener_tiempo_carrousel();
-    init();
-}
-
-void VCarrousel::on_img_clicked()
-{
-    count_click_image++;
-    if (count_click_image > 5)
-    {
-        count_click_image = 0;
-        Global::Widget::v_main_stack->set_visible_child("0");
-    }
-    
-}
-
-void VCarrousel::init(void)
-{
-    std::vector<Gtk::Image *> vec_imgs;
-    using namespace Global::Widget;
-    auto db = std::make_unique<Configuracion>();
-    auto db_general = db->get_conf_data(8, 9);
-    db_general->get_item(1)->m_valor == "0" ? default_home = "0" : default_home = "10";
-
-    for (auto &&i : listar_contenido(db_general->get_item(0)->m_valor))
-    {
-        auto img = Gtk::manage(new Gtk::Image());
-        img->set(i);
-        vec_imgs.push_back(img);
-    }
-    set_image_pages(vec_imgs);
-    init_imgs();
-}
-
-void VCarrousel::set_image_pages(const std::vector<Gtk::Image*> &vec_images)
-{
-    clear_pages();
-    for (auto* image : vec_images)
-    {
-        auto new_image = std::make_unique<Gtk::Image>();
-        new_image->set(image->get_paintable());
-        
-        vec_pages.push_back(std::move(new_image));
-    }
-}
-
-std::vector<std::string> VCarrousel::listar_contenido(const std::string &ruta_carpeta)
-{
-    std::vector<std::string> archivos;
-    try
-    {
-        for (const auto & entry : std::filesystem::directory_iterator(ruta_carpeta))
-        {
-            if(entry.is_regular_file())
-                archivos.push_back(entry.path().string());
-        }
-    }
-    catch (const std::filesystem::filesystem_error& e)
-    {
-        CROW_LOG_ERROR << "Error al acceder al directorio: " << e.what();
-    }
-    return archivos;
-}
-
-bool VCarrousel::mueve_carrousel()
-{
-    
-    for (auto &&i : vec_pages)
-    {
-        std::this_thread::sleep_for(std::chrono::milliseconds(mili_seconds_move));
-        set_visible_child(*i->get_parent());
-    }
-
-    return not vec_pages.empty();
-}
-
-void VCarrousel::obtener_tiempo_carrousel()
-{
-    size_t millis = 0;
-    using namespace Global::Widget;
-    auto db = std::make_unique<Configuracion>();
-    auto db_general = db->get_conf_data(9, 9);
-    switch (static_cast<DropdownTime>(std::stoi(db_general->get_item(0)->m_valor)))
-    {
-        
-        case DropdownTime::NONE: default_home = "0"; break;
-        case DropdownTime::FIVE: millis = 5000; default_home = "10"; break;
-        case DropdownTime::TEN: millis = 10000; default_home = "10"; break;
-        case DropdownTime::FIFTEEN: millis = 15000; default_home = "10"; break;
-        case DropdownTime::THIRTY: millis = 30000; default_home = "10"; break;
-        case DropdownTime::ONE_MIN: millis = 60000; default_home = "10"; break;
-        default: default_home = "0"; break;
-    }
-
-    if (vec_pages.size() > 0)
-        default_home = "0";
-
-    mili_seconds_move = millis;
-}
-
-void VCarrousel::clear_pages()
-{
-    // for (auto &&i : vec_pages)
-    //     remove(*i->get_parent());  
-    vec_pages.clear();
-}
-
-VCarrousel::~VCarrousel()
-{
-    clear_pages();
-}
-
-void VCarrousel::init_imgs(void)
-{
-    if (vec_pages.size() > 0)
-    {
-        for (auto &&i : vec_pages)
-        {
-            Gtk::Overlay* overlay = Gtk::manage(new Gtk::Overlay());
-            Gtk::Button* btn = Gtk::manage(new Gtk::Button());
-            btn->set_opacity(0.0);
-            btn->signal_clicked().connect(sigc::mem_fun(*this, &VCarrousel::on_img_clicked));
-            overlay->set_child(*i);
-            overlay->add_overlay(*btn);
-            overlay->property_vexpand() = true;
-            overlay->property_hexpand() = true;
-            i->property_halign() = Gtk::Align::FILL;
-            i->property_valign() = Gtk::Align::FILL;
-            add(*overlay);
-        }
-
-        std::thread([this]()
-        {
-            while (mili_seconds_move != 0)
-            {
-                mueve_carrousel();
-                std::this_thread::sleep_for(std::chrono::seconds(vec_pages.size() * mili_seconds_move / 1000));
-            }
-        }).detach();
-    }
-    else
-    {
-        Gtk::Button* btn = Gtk::manage(new Gtk::Button());
-        btn->set_opacity(0.0);
-        btn->signal_clicked().connect(sigc::mem_fun(*this, &VCarrousel::on_img_clicked));
-        add(*btn);
-    }
-    
-}
+#include <algorithm>
+#include <cctype>
+#include <filesystem>
+#include <memory>
+#include <utility>
 
 namespace Global
 {
     namespace Widget
     {
         VCarrousel *v_carrousel = nullptr;
-        std::string default_home;
+        std::string default_home = "0";
+    } // namespace Widget
+} // namespace Global
+
+namespace
+{
+std::string default_fs_prefix()
+{
+#if defined(LV_USE_FS_POSIX) && LV_USE_FS_POSIX
+    return std::string(1, LV_FS_POSIX_LETTER) + ":";
+#elif defined(LV_USE_FS_STDIO) && LV_USE_FS_STDIO
+    return std::string(1, LV_FS_STDIO_LETTER) + ":";
+#else
+    return "A:";
+#endif
+}
+} // namespace
+
+VCarrousel::VCarrousel(adw::Widget &parent)
+    : carousel_(parent, true)
+{
+    carousel_.signal_tap().connect([this]() { on_img_clicked(); });
+    init();
+}
+
+VCarrousel::~VCarrousel()
+{
+    if (lv_display_get_next(nullptr) != nullptr)
+    {
+        clear_pages();
     }
+}
+
+void VCarrousel::set_on_exit(std::function<void()> cb)
+{
+    on_exit_ = std::move(cb);
+}
+
+void VCarrousel::set_interval(DropdownTime option)
+{
+    switch (option)
+    {
+    case DropdownTime::FIVE:    interval_ms_ = 5000;  break;
+    case DropdownTime::TEN:     interval_ms_ = 10000; break;
+    case DropdownTime::FIFTEEN: interval_ms_ = 15000; break;
+    case DropdownTime::THIRTY:  interval_ms_ = 30000; break;
+    case DropdownTime::ONE_MIN: interval_ms_ = 60000; break;
+    case DropdownTime::NONE:
+    default:                    interval_ms_ = 0;     break;
+    }
+
+    Global::Widget::default_home = should_start_in_carrousel() ? "10" : "0";
+    apply_autoplay();
+}
+
+void VCarrousel::set_interval_ms(uint32_t ms)
+{
+    interval_ms_ = ms;
+    Global::Widget::default_home = should_start_in_carrousel() ? "10" : "0";
+    apply_autoplay();
+}
+
+bool VCarrousel::should_start_in_carrousel() const noexcept
+{
+    return interval_ms_ > 0 && carousel_.count() > 0;
+}
+
+void VCarrousel::clear_pages()
+{
+    carousel_.stop_autoplay();
+    carousel_.clear_slides();
+}
+
+void VCarrousel::load_from_folder(const std::string &ruta_carpeta, const std::string &drive_prefix)
+{
+    clear_pages();
+
+    if (ruta_carpeta.empty())
+        return;
+
+    const std::string prefix = drive_prefix.empty() ? default_fs_prefix() : drive_prefix;
+    for (const auto &ruta : listar_contenido(ruta_carpeta))
+    {
+        carousel_.add_image_slide(prefix + ruta, true);
+    }
+
+    Global::Widget::default_home = should_start_in_carrousel() ? "10" : "0";
+    apply_autoplay();
+}
+
+void VCarrousel::init()
+{
+    obtener_tiempo_carrousel();
+
+    auto db = std::make_unique<Configuracion>();
+    auto db_general = db->get_conf_data(8, 9);
+
+    if (!db_general.empty() && db_general[0])
+    {
+        load_from_folder(db_general[0]->m_valor);
+    }
+
+    Global::Widget::default_home = should_start_in_carrousel() ? "10" : "0";
+}
+
+void VCarrousel::obtener_tiempo_carrousel()
+{
+    auto db = std::make_unique<Configuracion>();
+    auto db_general = db->get_conf_data(9, 9);
+
+    int opcion = 0;
+    if (!db_general.empty() && db_general[0] && !db_general[0]->m_valor.empty())
+    {
+        try
+        {
+            opcion = std::stoi(db_general[0]->m_valor);
+        }
+        catch (...)
+        {
+            opcion = 0;
+        }
+    }
+
+    set_interval(static_cast<DropdownTime>(opcion));
+}
+
+void VCarrousel::start()
+{
+    apply_autoplay();
+}
+
+void VCarrousel::stop()
+{
+    carousel_.stop_autoplay();
+}
+
+void VCarrousel::next()
+{
+    carousel_.next();
+}
+
+void VCarrousel::apply_autoplay()
+{
+    if (interval_ms_ > 0 && carousel_.count() > 1)
+    {
+        carousel_.start_autoplay(interval_ms_);
+    }
+    else
+    {
+        carousel_.stop_autoplay();
+    }
+}
+
+void VCarrousel::on_img_clicked()
+{
+    constexpr uint32_t kTapWindowMs = 2500;
+    constexpr int kRequiredTaps = 6;
+
+    if (lv_tick_elaps(last_tap_tick_) > kTapWindowMs)
+    {
+        count_click_image_ = 0;
+    }
+    last_tap_tick_ = lv_tick_get();
+    ++count_click_image_;
+
+    if (count_click_image_ >= kRequiredTaps)
+    {
+        count_click_image_ = 0;
+        stop();
+
+        if (on_exit_)
+        {
+            on_exit_();
+        }
+        else if (Global::Widget::v_main_stack)
+        {
+            Global::Widget::v_main_stack->set_visible_child("0");
+        }
+    }
+}
+
+std::vector<std::string> VCarrousel::listar_contenido(const std::string &ruta_carpeta)
+{
+    std::vector<std::string> archivos;
+    std::error_code ec;
+
+    for (const auto &entry : std::filesystem::directory_iterator(ruta_carpeta, ec))
+    {
+        if (!entry.is_regular_file())
+            continue;
+
+        std::string ext = entry.path().extension().string();
+        std::transform(ext.begin(), ext.end(), ext.begin(),
+                       [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+
+        if (ext == ".jpg" || ext == ".jpeg" || ext == ".png" || ext == ".bin")
+        {
+            archivos.push_back(entry.path().string());
+        }
+    }
+
+    if (ec)
+    {
+        CROW_LOG_ERROR << "Error al acceder al directorio de carrusel (" << ruta_carpeta << "): " << ec.message();
+    }
+
+    std::sort(archivos.begin(), archivos.end());
+    return archivos;
 }

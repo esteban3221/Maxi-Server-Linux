@@ -1,97 +1,114 @@
 #include "controller/pago.hpp"
-#include "carrousel.hpp"
+#include "controller/session.hpp"
+#include "ui/view_stack.hpp"
+#include "view/cortinilla_carga.hpp"
+#include "view/carrousel.hpp"
 
-Pago::Pago(BaseObjectType *cobject, const Glib::RefPtr<Gtk::Builder> &refBuilder, crow::SimpleApp &app) : BVentaPago(cobject, refBuilder)
+#include <iostream>
+#include <map>
+#include <vector>
+
+Pago::Pago(adw::Widget &parent, IHttpServer &server)
+    : BVentaPago(parent)
 {
-    v_lbl_titulo->set_text("Pago");
-    v_BXRW4->set_visible(false);
+    set_titulo("Pago");
+    set_cambio_visible(false);
+    set_retry_visible(false);
 
-    async_gui.dispatcher.connect(sigc::mem_fun(async_gui, &Global::Async::on_dispatcher_emit));
-
-    CROW_ROUTE(app, "/accion/inicia_pago").methods("POST"_method)(sigc::mem_fun(*this, &Pago::inicia));
-    CROW_ROUTE(app, "/accion/inicia_pago_manual").methods("POST"_method)(sigc::mem_fun(*this, &Pago::inicia_manual));
-
-    CROW_ROUTE(app, "/accion/inicia_cambio").methods("POST"_method)(sigc::mem_fun(*this, &Pago::inicia_cambio));
-    CROW_ROUTE(app, "/accion/inicia_cambio_manual").methods("POST"_method)(sigc::mem_fun(*this, &Pago::inicia_cambio_manual));
-    CROW_ROUTE(app, "/accion/termina_cambio_manual").methods("POST"_method)(sigc::mem_fun(*this, &Pago::termina_cambio_manual));
-    CROW_ROUTE(app, "/accion/cancelar_cambio_manual").methods("POST"_method)(sigc::mem_fun(*this, &Pago::cancelar_cambio_manual));
+    server.route(HttpMethod::POST, "/accion/inicia_pago",            [this](const HttpRequest &r) { return inicia(r); });
+    server.route(HttpMethod::POST, "/accion/inicia_pago_manual",     [this](const HttpRequest &r) { return inicia_manual(r); });
+    server.route(HttpMethod::POST, "/accion/inicia_cambio",          [this](const HttpRequest &r) { return inicia_cambio(r); });
+    server.route(HttpMethod::POST, "/accion/inicia_cambio_manual",   [this](const HttpRequest &r) { return inicia_cambio_manual(r); });
+    server.route(HttpMethod::POST, "/accion/termina_cambio_manual",  [this](const HttpRequest &r) { return termina_cambio_manual(r); });
+    server.route(HttpMethod::POST, "/accion/cancelar_cambio_manual", [this](const HttpRequest &r) { return cancelar_cambio_manual(r); });
 }
 
-Pago::~Pago()
-{
-}
+Pago::~Pago() = default;
 
-void Pago::on_btn_retry_click()
-{
-}
+void Pago::on_btn_retry_click() {}
 
 void Pago::on_btn_cancel_click()
 {
+    std::lock_guard<std::mutex> lock(mtx_espera_);
+    transaccion_terminada_ = true;
+    cv_finalizado_.notify_one();
 }
 
-crow::response Pago::inicia(const crow::request &req)
+HttpResponse Pago::inicia(const HttpRequest &req)
 {
     try
     {
         Sesion::valida_autorizacion(req, Global::User::Rol::Pago);
-        reset_log(crow::json::load(req.body), "Pago");
-        Glib::signal_idle().connect_once([]
+        reset_log(Json::parse(req.body), "Pago");
+
+        adw::UiDispatcher::post([]()
         {
-            Global::Widget::v_main_stack->set_visible_child("12");
-            Global::Widget::v_view_carga->modo(Global::Widget::v_view_carga->Modo::Efectivo);
+            if (Global::Widget::v_main_stack)
+                Global::Widget::v_main_stack->set_visible_child("12");
+            if (Global::Widget::v_view_carga)
+                Global::Widget::v_view_carga->modo(ViewCarga::Modo::Efectivo);
         });
-        t_log->m_estatus = "Exito.";
+
+        t_log_->m_estatus = "Exito.";
 
         Conf conf;
         conf.habilita_recolector = false;
         conf.auto_acepta_credito = false;
         conf.habilita_salida_credito = true;
 
-        hub.inicia_for_all(conf);
-        hub.inicia_pago(t_log->m_id, t_log->m_cambio, false);
+        hub_.inicia_for_all(conf);
+        hub_.inicia_pago(t_log_->m_id, t_log_->m_cambio, false);
 
-        log.update_log(t_log);
+        log_.update_log(t_log_);
+        hub_.on_credito().clear();
+        hub_.on_error().clear();
 
-        hub.on_credito().clear();
-        hub.on_error().clear();
-
-        async_gui.dispatch_to_gui([this]()
+        adw::UiDispatcher::post([]()
         {
-            Global::Widget::v_main_stack->set_visible_child(Global::Widget::default_home);
+            if (Global::Widget::v_main_stack)
+                Global::Widget::v_main_stack->set_visible_child(Global::Widget::default_home);
         });
-        hub.detiene_for_all();
-        return crow::response(Log::json_ticket(t_log));
+
+        hub_.detiene_for_all();
+        return HttpResponse::ok(Log::json_ticket(t_log_));
     }
     catch (const std::exception &e)
     {
-        CROW_LOG_ERROR << e.what();
-        return crow::response(500, std::string("Error: ") + e.what());
+        std::cerr << "[ERROR] Pago::inicia: " << e.what() << '\n';
+        return HttpResponse::error(500, e.what());
     }
 }
 
-crow::response Pago::inicia_manual(const crow::request &req)
+HttpResponse Pago::inicia_manual(const HttpRequest &req)
 {
     try
     {
         Sesion::valida_autorizacion(req, Global::User::Rol::Pago);
-        auto json = crow::json::load(req.body);
-        std::map<std::string, std::vector<int32_t>> map_val;
+        Json json = Json::parse(req.body);
+        if (!json.is_object())
+            return HttpResponse::error(400, "JSON invalido");
 
         reset_log(json, "Pago Manual");
 
-        Glib::signal_idle().connect_once([]
+        adw::UiDispatcher::post([]()
         {
-            Global::Widget::v_main_stack->set_visible_child("12");
-            Global::Widget::v_view_carga->modo(Global::Widget::v_view_carga->Modo::Efectivo);
+            if (Global::Widget::v_main_stack)
+                Global::Widget::v_main_stack->set_visible_child("12");
+            if (Global::Widget::v_view_carga)
+                Global::Widget::v_view_carga->modo(ViewCarga::Modo::Efectivo);
         });
 
-        t_log->m_estatus = "Exito.";
+        t_log_->m_estatus = "Exito.";
 
-        for (auto &&k : json["pago_manual"].keys())
+        std::map<std::string, std::vector<int32_t>> map_val;
+        Json pm = json["pago_manual"];
+        for (const auto &k : pm.keys())
         {
+            Json arr = pm[k];
             std::vector<int32_t> cantidades;
-            for (const auto &elem : json["pago_manual"][k])
-                cantidades.push_back(elem.i());
+            cantidades.reserve(arr.size());
+            for (size_t i = 0; i < arr.size(); ++i)
+                cantidades.push_back(static_cast<int32_t>(arr[i].as_int()));
             map_val[k] = std::move(cantidades);
         }
 
@@ -100,198 +117,220 @@ crow::response Pago::inicia_manual(const crow::request &req)
         conf.auto_acepta_credito = false;
         conf.habilita_salida_credito = true;
 
-        hub.inicia_for_all(conf);
-        hub.inicia_pago_por_canales(t_log->m_id, map_val);
+        hub_.inicia_for_all(conf);
+        hub_.inicia_pago_por_canales(t_log_->m_id, map_val);
 
-        log.update_log(t_log);
-        hub.on_credito().clear();
-        hub.on_error().clear();
+        log_.update_log(t_log_);
+        hub_.on_credito().clear();
+        hub_.on_error().clear();
 
-        async_gui.dispatch_to_gui([this]()
+        adw::UiDispatcher::post([]()
         {
-            Global::Widget::v_main_stack->set_visible_child(Global::Widget::default_home);
+            if (Global::Widget::v_main_stack)
+                Global::Widget::v_main_stack->set_visible_child(Global::Widget::default_home);
         });
-        hub.detiene_for_all();
 
-        return crow::response(Log::json_ticket(t_log));
+        hub_.detiene_for_all();
+        return HttpResponse::ok(Log::json_ticket(t_log_));
     }
     catch (const std::exception &e)
     {
-        CROW_LOG_ERROR << e.what();
-        return crow::response(500, std::string("Error: ") + e.what());
+        std::cerr << "[ERROR] Pago::inicia_manual: " << e.what() << '\n';
+        return HttpResponse::error(500, e.what());
     }
 }
 
-crow::response Pago::inicia_cambio(const crow::request &req)
+HttpResponse Pago::inicia_cambio(const HttpRequest &req)
 {
     Sesion::valida_autorizacion(req, Global::User::Rol::Cambio_A);
-    reset_log(crow::json::load(req.body), "Cambio");
-    Glib::signal_idle().connect_once([]
+    reset_log(Json::parse(req.body), "Cambio");
+
+    adw::UiDispatcher::post([]()
     {
-        Global::Widget::v_main_stack->set_visible_child("12");
-        Global::Widget::v_view_carga->modo(Global::Widget::v_view_carga->Modo::Efectivo);
+        if (Global::Widget::v_main_stack)
+            Global::Widget::v_main_stack->set_visible_child("12");
+        if (Global::Widget::v_view_carga)
+            Global::Widget::v_view_carga->modo(ViewCarga::Modo::Efectivo);
     });
-    t_log->m_estatus = "Exito.";
+
+    t_log_->m_estatus = "Exito.";
 
     Conf conf;
     conf.habilita_recolector = true;
     conf.auto_acepta_credito = true;
     conf.habilita_salida_credito = true;
 
-    hub.inicia_for_all(conf);
-    hub.inicia_poll_for_all();
-    async_gui.dispatch_to_gui([this]()
+    hub_.inicia_for_all(conf);
+    hub_.inicia_poll_for_all();
+
+    const int64_t total_ini = t_log_->m_total;
+    adw::UiDispatcher::post([this, total_ini]()
     {
-        Global::Widget::v_main_stack->set_visible_child(*this);
-        v_lbl_monto_total->set_text(Glib::ustring::format(t_log->m_total));
-        v_lbl_faltante->set_text(Glib::ustring::format(t_log->m_total));
-        v_lbl_cambio->set_text("0");
-        v_lbl_recibido->set_text("0");
+        set_titulo("Cambio");
+        set_montos(total_ini, 0, total_ini, 0);
+        if (Global::Widget::v_main_stack)
+            Global::Widget::v_main_stack->set_visible_child("3");
     });
 
     {
-        std::unique_lock<std::mutex> lock(mtx_espera);
-        cv_finalizado.wait(lock, [this] { return transaccion_terminada; });
+        std::unique_lock<std::mutex> lock(mtx_espera_);
+        cv_finalizado_.wait(lock, [this] { return transaccion_terminada_; });
     }
 
-    // Corregido: se pasa t_log->m_id como primer argumento y true para is_cambio
-    hub.inicia_pago(t_log->m_id, t_log->m_ingreso, true);
-    log.update_log(t_log);
-    hub.on_credito().clear();
-    hub.on_error().clear();
+    hub_.inicia_pago(t_log_->m_id, t_log_->m_ingreso, true);
+    log_.update_log(t_log_);
+    hub_.on_credito().clear();
+    hub_.on_error().clear();
 
-    async_gui.dispatch_to_gui([this]()
+    adw::UiDispatcher::post([]()
     {
-        Global::Widget::v_main_stack->set_visible_child(Global::Widget::default_home);
+        if (Global::Widget::v_main_stack)
+            Global::Widget::v_main_stack->set_visible_child(Global::Widget::default_home);
     });
 
-    hub.detiene_for_all();
-
-    return crow::response(Log::json_ticket(t_log));
+    hub_.detiene_for_all();
+    return HttpResponse::ok(Log::json_ticket(t_log_));
 }
 
-crow::response Pago::inicia_cambio_manual(const crow::request &req)
+HttpResponse Pago::inicia_cambio_manual(const HttpRequest &req)
 {
     Sesion::valida_autorizacion(req, Global::User::Rol::Cambio_M);
-    reset_log(crow::json::load(req.body), "Cambio Manual");
-    Glib::signal_idle().connect_once([]
+    reset_log(Json::parse(req.body), "Cambio Manual");
+
+    adw::UiDispatcher::post([]()
     {
-        Global::Widget::v_main_stack->set_visible_child("12");
-        Global::Widget::v_view_carga->modo(Global::Widget::v_view_carga->Modo::Efectivo);
+        if (Global::Widget::v_main_stack)
+            Global::Widget::v_main_stack->set_visible_child("12");
+        if (Global::Widget::v_view_carga)
+            Global::Widget::v_view_carga->modo(ViewCarga::Modo::Efectivo);
     });
-    t_log->m_estatus = "Exito.";
+
+    t_log_->m_estatus = "Exito.";
 
     Conf conf;
     conf.habilita_recolector = true;
     conf.auto_acepta_credito = true;
     conf.habilita_salida_credito = true;
 
-    hub.inicia_for_all(conf);
-    hub.inicia_poll_for_all();
-    async_gui.dispatch_to_gui([this]()
+    hub_.inicia_for_all(conf);
+    hub_.inicia_poll_for_all();
+
+    const int64_t total_ini = t_log_->m_total;
+    adw::UiDispatcher::post([this, total_ini]()
     {
-        Global::Widget::v_main_stack->set_visible_child(*this);
-        v_lbl_monto_total->set_text(Glib::ustring::format(t_log->m_total));
-        v_lbl_faltante->set_text(Glib::ustring::format(t_log->m_total));
-        v_lbl_cambio->set_text("0");
-        v_lbl_recibido->set_text("0");
+        set_titulo("Cambio Manual");
+        set_montos(total_ini, 0, total_ini, 0);
+        if (Global::Widget::v_main_stack)
+            Global::Widget::v_main_stack->set_visible_child("3");
     });
 
     {
-        std::unique_lock<std::mutex> lock(mtx_espera);
-        cv_finalizado.wait(lock, [this] { return transaccion_terminada; });
+        std::unique_lock<std::mutex> lock(mtx_espera_);
+        cv_finalizado_.wait(lock, [this] { return transaccion_terminada_; });
     }
 
-    return crow::response(200);
+    return HttpResponse::ok();
 }
 
-crow::response Pago::termina_cambio_manual(const crow::request &req)
+HttpResponse Pago::termina_cambio_manual(const HttpRequest &req)
 {
     Sesion::valida_autorizacion(req, Global::User::Rol::Cambio_M);
-    Glib::signal_idle().connect_once([]
+    adw::UiDispatcher::post([]()
     {
-        Global::Widget::v_main_stack->set_visible_child("12");
-        Global::Widget::v_view_carga->modo(Global::Widget::v_view_carga->Modo::Efectivo);
+        if (Global::Widget::v_main_stack)
+            Global::Widget::v_main_stack->set_visible_child("12");
+        if (Global::Widget::v_view_carga)
+            Global::Widget::v_view_carga->modo(ViewCarga::Modo::Efectivo);
     });
 
-    auto json = crow::json::load(req.body);
+    Json json = Json::parse(req.body);
     std::map<std::string, std::vector<int32_t>> map_val;
+    Json pm = json["pago_manual"];
 
-    for (auto &&k : json["pago_manual"].keys())
+    for (const auto &k : pm.keys())
     {
+        Json arr = pm[k];
         std::vector<int32_t> cantidades;
-        for (const auto &elem : json["pago_manual"][k])
-            cantidades.push_back(elem.i());
+        cantidades.reserve(arr.size());
+        for (size_t i = 0; i < arr.size(); ++i)
+            cantidades.push_back(static_cast<int32_t>(arr[i].as_int()));
         map_val[k] = std::move(cantidades);
     }
 
-    hub.inicia_pago_por_canales(t_log->m_id, map_val);
-    log.update_log(t_log);
+    hub_.inicia_pago_por_canales(t_log_->m_id, map_val);
+    log_.update_log(t_log_);
 
-    async_gui.dispatch_to_gui([this]()
+    adw::UiDispatcher::post([]()
     {
-        Global::Widget::v_main_stack->set_visible_child(Global::Widget::default_home);
+        if (Global::Widget::v_main_stack)
+            Global::Widget::v_main_stack->set_visible_child(Global::Widget::default_home);
     });
-    hub.on_credito().clear();
-    hub.on_error().clear();
-    hub.detiene_for_all();
 
-    return crow::response(Log::json_ticket(t_log));
+    hub_.on_credito().clear();
+    hub_.on_error().clear();
+    hub_.detiene_for_all();
+
+    return HttpResponse::ok(Log::json_ticket(t_log_));
 }
 
-crow::response Pago::cancelar_cambio_manual(const crow::request &req)
+HttpResponse Pago::cancelar_cambio_manual(const HttpRequest &)
 {
-    hub.inicia_pago(t_log->m_id, t_log->m_ingreso, false);
-    log.update_log(t_log);
-    hub.detiene_for_all();
+    hub_.inicia_pago(t_log_->m_id, t_log_->m_ingreso, false);
+    log_.update_log(t_log_);
+    hub_.detiene_for_all();
 
-    async_gui.dispatch_to_gui([this]()
+    adw::UiDispatcher::post([]()
     {
-        Global::Widget::v_main_stack->set_visible_child(Global::Widget::default_home);
+        if (Global::Widget::v_main_stack)
+            Global::Widget::v_main_stack->set_visible_child(Global::Widget::default_home);
     });
-    hub.on_credito().clear();
-    hub.on_error().clear();
 
-    return crow::response(Log::json_ticket(t_log));
+    hub_.on_credito().clear();
+    hub_.on_error().clear();
+    return HttpResponse::ok(Log::json_ticket(t_log_));
 }
 
-void Pago::on_error(const std::string &device, const std::string &error)
+void Pago::on_error(const std::string &, const std::string &error)
 {
-    t_log->m_estatus = error;
-    log.update_log(t_log);
+    if (!t_log_)
+        return;
+    t_log_->m_estatus = error;
+    log_.update_log(t_log_);
 }
 
 void Pago::on_credit(const ffi::CashEvent &ev)
 {
-    t_log->m_total = t_log->m_ingreso += ev.value_pesos;
-    log.update_log(t_log);
+    t_log_->m_total = t_log_->m_ingreso += ev.value_pesos;
+    log_.update_log(t_log_);
 
-    hub.detiene_poll_for_all(t_log->m_id);
+    hub_.detiene_poll_for_all(t_log_->m_id);
 
     {
-        std::lock_guard<std::mutex> lock(mtx_espera);
-        transaccion_terminada = true;
+        std::lock_guard<std::mutex> lock(mtx_espera_);
+        transaccion_terminada_ = true;
     }
-    cv_finalizado.notify_one();
+    cv_finalizado_.notify_one();
 }
 
-void Pago::reset_log(const crow::json::rvalue &param, const std::string &type)
+void Pago::reset_log(const Json &param, const std::string &type)
 {
-    transaccion_terminada = false;
-    hub.on_credito().connect(sigc::mem_fun(*this, &Pago::on_credit));
-    hub.on_error().connect(sigc::mem_fun(*this, &Pago::on_error));
+    transaccion_terminada_ = false;
+    hub_.on_credito().connect([this](const ffi::CashEvent &ev) { on_credit(ev); });
+    hub_.on_error().connect([this](const std::string &d, const std::string &e) { on_error(d, e); });
 
-    t_log = MLog::create(
+    const int monto = static_cast<int>(param.has("value") ? param.get_int("value") : param.get_int("total"));
+
+    t_log_ = MLog::create(
         0,
         Global::User::id,
         type,
-        param["concepto"].operator std::string(),
+        param.get_string("concepto"),
         "EFECTIVO",
         0,
-        param.has("value") ? param["value"].i() : param["total"].i(),
+        monto,
         0,
         "Creacion de evento",
-        Glib::DateTime::create_now_local());
+        DateTime::now_local());
 
-    t_log->m_id = log.insert_log(t_log);
+    t_log_->m_id = log_.insert_log(t_log_);
 }

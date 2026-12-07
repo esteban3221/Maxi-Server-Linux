@@ -1,36 +1,36 @@
 #pragma once
-#include <iostream>
+
+#include <cstddef>
+#include <memory>
+#include <string>
+#include <utility>
 #include <vector>
-#include <functional>
-#include <glibmm.h>
-#include <giomm.h>
 
 #include "coneccion.hpp"
 
-class MRoles : public Glib::Object
+class MRoles
 {
 public:
     size_t m_id;
-    Glib::ustring m_rol;
+    std::string m_rol;
 
-    static Glib::RefPtr<MRoles> create(size_t id,const Glib::ustring &rol)
+    MRoles(size_t id, std::string rol)
+        : m_id(id),
+          m_rol(std::move(rol))
     {
-        return Glib::make_refptr_for_instance<MRoles>(new MRoles(id, rol));
     }
 
-protected:
-    MRoles(size_t id,const Glib::ustring &rol)
-        : m_id(id), m_rol(rol)
+    static std::shared_ptr<MRoles> create(size_t id, std::string rol)
     {
+        return std::make_shared<MRoles>(id, std::move(rol));
     }
 };
 
 class Rol
 {
-private:
-    /* data */
 public:
-    Rol(/* args */);
+    Rol();
     ~Rol();
-    Glib::RefPtr<Gio::ListStore<MRoles>> get_roles();
+
+    std::vector<std::shared_ptr<MRoles>> get_roles();
 };

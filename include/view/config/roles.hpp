@@ -1,21 +1,28 @@
 #pragma once
-#include <gtkmm.h>
 
-class VRoles : public Gtk::Box
+#include "adw_lvgl.h"
+
+#include <array>
+#include <functional>
+#include <string>
+#include <vector>
+
+class VRoles
 {
-private:
-    Glib::RefPtr<Gtk::Builder> m_builder;
+public:
+    explicit VRoles(adw::Widget &parent);
+    virtual ~VRoles() = default;
+
+    VRoles(const VRoles &) = delete;
+    VRoles &operator=(const VRoles &) = delete;
 
 protected:
-    Gtk::CheckButton *v_rol[19]{nullptr};
-    Gtk::ColumnView *v_tree_usuarios;
+    void clear_users();
+    void add_user_item(const std::string &nombre, std::function<void()> on_select);
+    void clear_permisos();
+    void set_permiso(size_t index, bool active);
 
-public:
-    VRoles(BaseObjectType *cobject, const Glib::RefPtr<Gtk::Builder> &refBuilder);
-    ~VRoles();
+    adw::ScrollView users_scroll_;
+    std::vector<lv_obj_t *> user_buttons_;
+    std::array<lv_obj_t *, 19> v_rol_{};
 };
-
-namespace View
-{
-   extern const char *ui_roles;
-}

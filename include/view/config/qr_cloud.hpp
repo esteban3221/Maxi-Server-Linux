@@ -1,32 +1,45 @@
 #pragma once
-#include <gtkmm.h>
-#include <vector>
+
+#include "adw_lvgl.h"
+
+#include <cstdint>
 #include <string>
-#include <cmath>
 
-#include <cairomm/cairomm.h>
-#include "qrencode.h"
-
-class VQrCloud : public Gtk::Box
+enum class CloudStatus
 {
-protected:
-    Gtk::Picture *v_picture_qr = nullptr;
-    Gtk::Label *v_label_uuid = nullptr, *v_label_pin = nullptr, *v_label_status = nullptr;
-    Gtk::DropDown *v_dropdown_canal = nullptr;
-
-    void actualizar_qr(const std::string &url);
-
-public:
-    VQrCloud(BaseObjectType *cobject, const Glib::RefPtr<Gtk::Builder> &refBuilder);
-    ~VQrCloud();
-
-private:
-    Glib::RefPtr<Gtk::Builder> m_builder;
-    void draw_rounded_rect(const Cairo::RefPtr<Cairo::Context> &cr, double x, double y, double width, double height, double radius);
-    Glib::RefPtr<Gdk::Texture> crear_qr_estilizado(const std::string &texto, int module_size);
+    Desconectado,
+    EsperandoVinculo,
+    Conectado
 };
 
-namespace View
+class VQrCloud
 {
-    extern const char *ui_qr_cloud;
-}
+public:
+    explicit VQrCloud(adw::Widget &parent);
+    virtual ~VQrCloud() = default;
+
+    VQrCloud(const VQrCloud &) = delete;
+    VQrCloud &operator=(const VQrCloud &) = delete;
+
+    void actualizar_qr(const std::string &url);
+    void set_uuid(adw::Str uuid);
+    void set_pin(adw::Str pin);
+    void set_estado(CloudStatus st, adw::Str texto_custom = "");
+    void set_canal(uint32_t idx);
+    uint32_t get_canal() const;
+    adw::SignalProxy<uint32_t> signal_canal_changed();
+
+private:
+    void build_left_qr_panel();
+    void build_right_info_panel();
+
+    adw::Box split_;
+    lv_obj_t *qr_obj_ = nullptr;
+    adw::Label lbl_pin_badge_;
+
+    adw::BoxedList list_info_;
+    adw::ValueRow v_label_uuid_;
+    adw::ValueRow v_label_status_;
+    adw::ValueRow v_label_pin_;
+    adw::ComboRow v_dropdown_canal_;
+};

@@ -1,191 +1,202 @@
 #include "controller/venta/efectivo.hpp"
+#include "model/configuracion.hpp"
+#include "shared/json.hpp"
+#include "ui/view_stack.hpp"
 
-Efectivo::Efectivo(BaseObjectType *cobject, const Glib::RefPtr<Gtk::Builder> &refBuilder, crow::SimpleApp &app) : BVentaPago(cobject, refBuilder)
+#include <chrono>
+#include <iostream>
+#include <thread>
+
+Efectivo::Efectivo(adw::Widget &parent, IHttpServer &server)
+    : BVentaPago(parent)
 {
-    v_lbl_titulo->set_text("Venta");
-    v_btn_timeout_retry->set_visible(false);
+    set_titulo("Venta");
+    set_retry_visible(false);
 
-    async_gui.dispatcher.connect(sigc::mem_fun(async_gui, &Global::Async::on_dispatcher_emit));
-
-    CROW_WEBSOCKET_ROUTE(app, "/ws/venta")
-        .onopen(sigc::mem_fun(*this, &Efectivo::on_wb_socket_open))
-        .onclose(sigc::mem_fun(*this, &Efectivo::on_wb_socket_close))
-        .onmessage(sigc::mem_fun(*this, &Efectivo::on_wb_socket_message));
+    server.ws_route("/ws/venta", {
+        .on_open    = [this](IWebSocketConnection &c) { on_wb_socket_open(c); },
+        .on_close   = [this](IWebSocketConnection &c, const std::string &r, uint16_t code) { on_wb_socket_close(c, r, code); },
+        .on_message = [this](IWebSocketConnection &c, const std::string &d, bool b) { on_wb_socket_message(c, d, b); }
+    });
 }
 
-Efectivo::~Efectivo()
+Efectivo::~Efectivo() = default;
+
+void Efectivo::on_wb_socket_open(IWebSocketConnection &conn)
 {
+    std::cout << "[WS Venta] Conectado\n";
+    connection_ = &conn;
 }
 
-void Efectivo::on_wb_socket_open(crow::websocket::connection &conn)
+void Efectivo::on_wb_socket_close(IWebSocketConnection &conn, const std::string &reason, uint16_t code)
 {
-    CROW_LOG_INFO << "WebSocket connected: " << conn.get_remote_ip();
-    connection = &conn;
+    std::cout << "[WS Venta] Desconectado (" << code << "): " << reason << '\n';
+    if (connection_ == &conn)
+        connection_ = nullptr;
 }
 
-void Efectivo::on_wb_socket_close(crow::websocket::connection &conn, const std::string &reason, uint16_t code)
+void Efectivo::on_wb_socket_message(IWebSocketConnection &conn, const std::string &data, bool)
 {
-    CROW_LOG_WARNING << "WebSocket disconnected: " << conn.get_remote_ip() << " Reason: " << reason << " Code: " << code;
+    Json json_data = Json::parse(data);
+    if (!json_data.is_object())
+        return;
 
-    if (connection == &conn)
-        connection = nullptr; // Limpiamos la referencia a la conexión cerrada
-}
-
-void Efectivo::on_wb_socket_message(crow::websocket::connection &conn, const std::string &data, bool is_binary)
-{
-    auto json_data = crow::json::load(data);
-
-    if (json_data["action"] == "detener")
+    const std::string action = json_data.get_string("action");
+    if (action == "detener")
     {
-        if (not estado_cambio)
+        if (!estado_cambio_)
         {
             on_btn_cancel_click();
             conn.send_text(R"({"status":"detenido"})");
         }
         else
-            conn.send_text(R"({"status":"no se puede detener, proceso en cambio"})");
-    }
-    if (json_data["action"] == "cancelar")
-    {
-        if (not estado_cambio)
         {
+            conn.send_text(R"({"status":"no se puede detener, proceso en cambio"})");
+        }
+    }
+    else if (action == "cancelar")
+    {
+        if (!estado_cambio_)
+        {
+            cancelacion_total_ = true;
             on_btn_cancel_click();
             conn.send_text(R"({"status":"cancelado"})");
-            cancelacion_total = true;
         }
         else
+        {
             conn.send_text(R"({"status":"no se puede cancelar, proceso en cambio"})");
+        }
     }
 }
 
 void Efectivo::on_btn_retry_click()
 {
-    CROW_LOG_INFO << "Click otra vez desde Venta\n";
+    std::cout << "[INFO] Click reintentar desde Venta\n";
 }
 
 void Efectivo::on_btn_cancel_click()
 {
-    std::lock_guard<std::mutex> lock(mtx_espera);
-    if (transaccion_terminada)
+    std::lock_guard<std::mutex> lock(mtx_espera_);
+    if (transaccion_terminada_)
         return;
 
-    transaccion_terminada = cancelado = true;
-    cv_finalizado.notify_one();
+    transaccion_terminada_ = cancelado_ = true;
+    cv_finalizado_.notify_one();
 }
 
-void Efectivo::on_error(const std::string &device, const std::string &error)
+void Efectivo::on_error(const std::string &, const std::string &error)
 {
-    t_log->m_estatus = error;
-    log.update_log(t_log);
+    if (!t_log_)
+        return;
+    t_log_->m_estatus = error;
+    log_.update_log(t_log_);
 }
 
 void Efectivo::on_event_credit(const ffi::CashEvent &ev)
 {
-    auto credito = ev.value_pesos;
+    const int credito = static_cast<int>(ev.value_pesos);
 
-    ingreso_parcial += credito;
-    t_log->m_ingreso += credito;
-    t_log->m_cambio = (ingreso_parcial > t_log->m_total) ? (ingreso_parcial - t_log->m_total) : 0;
-    t_log->m_estatus = "Cobrando...";
-    t_log->m_fecha = Glib::DateTime::create_now_local();
-    auto faltante = (ingreso_parcial > t_log->m_total) ? 0 : (t_log->m_total - ingreso_parcial);
+    ingreso_parcial_ += credito;
+    t_log_->m_ingreso += credito;
+    t_log_->m_cambio = (ingreso_parcial_ > t_log_->m_total) ? (ingreso_parcial_ - t_log_->m_total) : 0;
+    t_log_->m_estatus = "Cobrando...";
+    t_log_->m_fecha = DateTime::now_local();
 
-    v_lbl_recibido->set_text(Glib::ustring::format(ingreso_parcial));
-    v_lbl_faltante->set_text(Glib::ustring::format(faltante));
-    v_lbl_cambio->set_text(Glib::ustring::format(t_log->m_cambio));
+    const int64_t faltante = (ingreso_parcial_ > t_log_->m_total) ? 0 : (t_log_->m_total - ingreso_parcial_);
+    const int64_t total_ui = t_log_->m_total;
+    const int64_t rec_ui = ingreso_parcial_;
+    const int64_t cam_ui = t_log_->m_cambio;
 
-    log.update_log(t_log);
-
-    if (connection)
+    adw::UiDispatcher::post([this, total_ui, rec_ui, faltante, cam_ui]()
     {
-        crow::json::wvalue response;
-        response["ingreso"] = ingreso_parcial;
-        response["cambio"] = t_log->m_cambio;
-        response["total"] = t_log->m_total;
-        response["terminado"] = transaccion_terminada;
-        response["status"] = !transaccion_terminada ? "En proceso" : "Proceso terminado";
-        response["faltante"] = faltante;
+        set_montos(total_ui, rec_ui, faltante, cam_ui);
+    });
 
-        connection->send_text(response.dump());
+    log_.update_log(t_log_);
+
+    if (connection_)
+    {
+        Json response = Json::object();
+        response.set("ingreso", ingreso_parcial_)
+                .set("cambio", t_log_->m_cambio)
+                .set("total", t_log_->m_total)
+                .set("terminado", transaccion_terminada_)
+                .set("status", !transaccion_terminada_ ? "En proceso" : "Proceso terminado")
+                .set("faltante", faltante);
+
+        connection_->send_text(response.dump());
     }
 
-    if (ingreso_parcial >= t_log->m_total || cancelado)
+    if (ingreso_parcial_ >= t_log_->m_total || cancelado_)
     {
-        t_log->m_estatus = "Finalizado";
-        log.update_log(t_log);
+        t_log_->m_estatus = "Finalizado";
+        log_.update_log(t_log_);
 
-        // hub.command_for_all(HttpMethod::POST, "DisableAcceptor");
         std::this_thread::sleep_for(std::chrono::seconds(1));
-        hub.detiene_poll_for_all(t_log->m_id);
+        hub_.detiene_poll_for_all(t_log_->m_id);
         {
-            std::lock_guard<std::mutex> lock(mtx_espera);
-            estado_cambio = transaccion_terminada = true;
+            std::lock_guard<std::mutex> lock(mtx_espera_);
+            estado_cambio_ = transaccion_terminada_ = true;
         }
-        cv_finalizado.notify_one();
+        cv_finalizado_.notify_one();
     }
 }
 
-crow::response Efectivo::inicia(Glib::RefPtr<MLog> t_log, bool is_view_ingreso)
+HttpResponse Efectivo::inicia(std::shared_ptr<MLog> t_log, bool is_view_ingreso)
 {
     auto db_conf = std::make_unique<Configuracion>();
     auto data = db_conf->get_conf_data(6, 6);
+    const std::string logo_path = (!data.empty() && data[0]) ? data[0]->m_valor : "";
 
-    try
-    {
-        auto textura = Gdk::Texture::create_from_filename(data->get_item(0)->m_valor);
-        v_img_main->set(textura);
-    }
-    catch (const Glib::Error &ex)
-    {
-        v_img_main->set_from_icon_name("gnome-pie-symbolic");
-    }
+    estado_cambio_ = transaccion_terminada_ = cancelado_ = cancelacion_total_ = false;
+    ingreso_parcial_ = 0;
+    t_log_ = std::move(t_log);
 
-    estado_cambio = transaccion_terminada = cancelado = cancelacion_total = false;
-    ingreso_parcial = 0;
-    this->t_log = t_log;
-    hub.on_credito().connect(sigc::mem_fun(*this, &Efectivo::on_event_credit));
-    hub.on_error().connect(sigc::mem_fun(*this, &Efectivo::on_error));
-
-    is_view_ingreso ? v_lbl_titulo->set_text("Ingreso") : v_lbl_titulo->set_text("Venta");
+    hub_.on_credito().connect([this](const ffi::CashEvent &ev) { on_event_credit(ev); });
+    hub_.on_error().connect([this](const std::string &d, const std::string &e) { on_error(d, e); });
 
     Conf conf;
     conf.habilita_recolector = true;
     conf.auto_acepta_credito = true;
     conf.habilita_salida_credito = true;
 
-    hub.inicia_for_all(conf);
-    hub.inicia_poll_for_all();
+    hub_.inicia_for_all(conf);
+    hub_.inicia_poll_for_all();
 
-    async_gui.dispatch_to_gui([this]()
-                              { 
-        Global::Widget::v_main_stack->set_visible_child(*this); 
-        v_lbl_monto_total->set_text(Glib::ustring::format(this->t_log->m_total));
-        v_lbl_faltante->set_text(Glib::ustring::format(this->t_log->m_total));
-        v_lbl_cambio->set_text("0");
-        v_lbl_recibido->set_text("0"); });
+    const int64_t total_ini = t_log_->m_total;
+    adw::UiDispatcher::post([this, logo_path, is_view_ingreso, total_ini]()
+    {
+        set_logo_from_file(logo_path);
+        set_titulo(is_view_ingreso ? "Ingreso" : "Venta");
+        set_montos(total_ini, 0, total_ini, 0);
+        if (Global::Widget::v_main_stack)
+            Global::Widget::v_main_stack->set_visible_child("8");
+    });
 
     {
-        std::unique_lock<std::mutex> lock(mtx_espera);
-        cv_finalizado.wait(lock, [this]
-                           { return transaccion_terminada; });
+        std::unique_lock<std::mutex> lock(mtx_espera_);
+        cv_finalizado_.wait(lock, [this] { return transaccion_terminada_; });
     }
 
-    if (cancelado)
+    if (cancelado_)
     {
-        t_log->m_estatus = "Operación cancelada";
-        if (ingreso_parcial > 0)
-            hub.inicia_pago(t_log->m_id, ingreso_parcial);
-        t_log->m_cambio = ingreso_parcial;
+        t_log_->m_estatus = "Operación cancelada";
+        if (ingreso_parcial_ > 0)
+            hub_.inicia_pago(t_log_->m_id, ingreso_parcial_);
+        t_log_->m_cambio = ingreso_parcial_;
     }
     else
-        t_log->m_estatus = "Completado";
-    if (estado_cambio = t_log->m_cambio > 0 and not cancelado)
-        hub.inicia_pago(t_log->m_id, t_log->m_cambio);
+    {
+        t_log_->m_estatus = "Completado";
+    }
 
-    log.update_log(t_log);
-    hub.detiene_for_all();
-    hub.on_credito().clear();
-    hub.on_error().clear();
+    if ((estado_cambio_ = (t_log_->m_cambio > 0 && !cancelado_)))
+        hub_.inicia_pago(t_log_->m_id, t_log_->m_cambio);
 
-    return crow::response(Log::json_ticket(t_log));
+    log_.update_log(t_log_);
+    hub_.detiene_for_all();
+    hub_.on_credito().clear();
+    hub_.on_error().clear();
+
+    return HttpResponse::ok(Log::json_ticket(t_log_));
 }

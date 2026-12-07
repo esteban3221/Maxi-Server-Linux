@@ -1,45 +1,56 @@
 #include "controller/nuevo_nip.hpp"
-#include "nuevo_nip.hpp"
+#include "ui/view_stack.hpp"
 
-NuevoNip::NuevoNip(BaseObjectType *cobject, const Glib::RefPtr<Gtk::Builder> &refBuilder) : VBaseNip(cobject, refBuilder) 
-{
-    this->signal_map().connect(sigc::mem_fun(*this, &NuevoNip::borra_cache));
-}
+#include <memory>
 
-NuevoNip::~NuevoNip()
+NuevoNip::NuevoNip(adw::Widget &parent)
+    : VBaseNip(parent)
 {
+    borra_cache();
 }
 
 void NuevoNip::on_btn_nip_enter()
 {
-    if (not nip.empty() and nip == v_ety_pin->get_text())
+    const std::string ingresado = get_pin();
+
+    if (!nip_.empty() && nip_ == ingresado)
     {
         auto db = std::make_unique<Configuracion>();
-        db->update_conf(MConfiguracion::create(100, "Nip Actualizado", nip));
-        Global::System::showNotify("Configuracion","Pin actualizado exitosamente.","dialog-information");
-        Global::Widget::v_main_stack->set_visible_child("5");
+        db->update_conf(MConfiguracion::create(100, "Nip Actualizado", nip_));
+        Global::System::showNotify("Configuración", "Pin actualizado exitosamente.", "dialog-information");
+        borra_cache();
+        if (Global::Widget::v_main_stack)
+            Global::Widget::v_main_stack->set_visible_child("5");
     }
-    else if(auto n_nip = v_ety_pin->get_text(); n_nip.size() == 6)
+    else if (nip_.empty() && ingresado.size() == 6)
     {
-        nip.assign(n_nip);
-        v_ety_pin->delete_text(0,-1);
-        v_ety_pin->property_placeholder_text() = "Confirme Pin";
+        nip_ = ingresado;
+        clear();
+        set_placeholder("Confirme Pin");
+    }
+    else if (!nip_.empty())
+    {
+        clear();
+        mostrar_error("Los PIN no coinciden");
     }
     else
     {
-        v_ety_pin->delete_text(0,-1);
-        Global::System::showNotify("Configuracion","Pin debe de tener 6 caracteres.","dialog-error");
+        clear();
+        mostrar_error("El PIN debe tener 6 dígitos");
+        Global::System::showNotify("Configuración", "Pin debe de tener 6 caracteres.", "dialog-error");
     }
 }
 
 void NuevoNip::on_btn_nip_back()
 {
-    Global::Widget::v_main_stack->set_visible_child("5");
+    borra_cache();
+    if (Global::Widget::v_main_stack)
+        Global::Widget::v_main_stack->set_visible_child("5");
 }
 
 void NuevoNip::borra_cache()
 {
-    nip.clear();
-    v_ety_pin->delete_text(0,-1);
-    v_ety_pin->property_placeholder_text() = "Digite el nuevo Pin";
+    nip_.clear();
+    clear();
+    set_placeholder("Digite el nuevo Pin");
 }

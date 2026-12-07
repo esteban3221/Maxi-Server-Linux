@@ -1,47 +1,48 @@
 #pragma once
-#include <iostream>
-#include <glibmm.h>
-#include <giomm.h>
+
+#include <cstddef>
 #include <memory>
+#include <string>
+#include <utility>
+#include <vector>
 
 #include "coneccion.hpp"
 
-class MUsuarios : public Glib::Object
+class MUsuarios
 {
 public:
     size_t m_id;
-    Glib::ustring m_usuario;
-    Glib::ustring m_passsword;
+    std::string m_usuario;
+    std::string m_passsword;
 
-    static Glib::RefPtr<MUsuarios> create(size_t id, const Glib::ustring &usuario, const Glib::ustring &password)
+    MUsuarios(size_t id, std::string usuario, std::string password)
+        : m_id(id),
+          m_usuario(std::move(usuario)),
+          m_passsword(std::move(password))
     {
-        return Glib::make_refptr_for_instance<MUsuarios>(new MUsuarios(id, usuario, password));
     }
 
-protected:
-    MUsuarios(u_int16_t id, const Glib::ustring &usuario, const Glib::ustring &password)
-        : m_id(id), m_usuario(usuario), m_passsword(password)
+    static std::shared_ptr<MUsuarios> create(size_t id, std::string usuario, std::string password)
     {
+        return std::make_shared<MUsuarios>(id, std::move(usuario), std::move(password));
     }
 };
 
 class Usuarios
 {
-private:
-    /* data */
 public:
-    Usuarios(/* args */);
+    Usuarios();
     ~Usuarios();
 
-    Glib::RefPtr<Gio::ListStore<MUsuarios>> get_usuarios();
-    const Glib::RefPtr<MUsuarios> get_usuarios(int id);
+    std::vector<std::shared_ptr<MUsuarios>> get_usuarios();
+    std::shared_ptr<MUsuarios> get_usuarios(int id);
 
-    /// @brief Verifica si existe un usuario a travez de su contraseña
+    /// @brief Verifica si existe un usuario a través de su contraseña
     /// @param passw
-    /// @return Nombre de usuario si es que existe, Si no vacio ""
-    const std::pair<int, std::string> existe_usuario(const std::string &) const;
+    /// @return Par (id, nombre de usuario) si existe, o vacío si no
+    std::pair<int, std::string> existe_usuario(const std::string &passw) const;
 
-    size_t insert_usuario(const Glib::RefPtr<MUsuarios> &usuario);
-    void update_usuario(const Glib::RefPtr<MUsuarios> &usuario);
-    void delete_usuario(const Glib::RefPtr<MUsuarios> &usuario);
+    size_t insert_usuario(const std::shared_ptr<MUsuarios> &usuario);
+    void update_usuario(const std::shared_ptr<MUsuarios> &usuario);
+    void delete_usuario(const std::shared_ptr<MUsuarios> &usuario);
 };

@@ -1,12 +1,19 @@
 #include "controller/log.hpp"
 #include "controller/cloud/worker.hpp"
+#include "controller/session.hpp"
+#include "model/level_cash.hpp"
+#include "shared/json.hpp"
 
-LogData::LogData(crow::SimpleApp &app)
+#include <memory>
+#include <string>
+
+LogData::LogData(IHttpServer &server)
 {
     CloudWorker::getInstance().start();
-    CROW_ROUTE(app, "/log/movimientos").methods("POST"_method)(sigc::mem_fun(*this, &LogData::get_log));
-    CROW_ROUTE(app, "/log/corte_caja").methods("GET"_method)(sigc::mem_fun(*this, &LogData::corte_caja));
-    CROW_ROUTE(app, "/log/get_levels").methods("GET"_method)(sigc::mem_fun(*this, &LogData::get_levels));
+
+    server.route(HttpMethod::POST, "/log/movimientos", [this](const HttpRequest &r) { return get_log(r); });
+    server.route(HttpMethod::GET,  "/log/corte_caja",  [this](const HttpRequest &r) { return corte_caja(r); });
+    server.route(HttpMethod::GET,  "/log/get_levels",  [this](const HttpRequest &r) { return get_levels(r); });
 }
 
 LogData::~LogData()
@@ -14,158 +21,181 @@ LogData::~LogData()
     CloudWorker::getInstance().stop();
 }
 
-crow::response LogData::corte_caja(const crow::request &req)
+HttpResponse LogData::corte_caja(const HttpRequest &req)
 {
+    Json body = Json::parse(req.body);
+    if (!body.is_object())
+        return HttpResponse::error(400, "JSON invalido");
+
+    const std::string tipo = body.get_string("tipo");
+    const std::string f_ini = body.get_string("f_ini");
+    const std::string f_fin = body.get_string("f_fin");
+
     auto log = std::make_unique<Log>();
-    auto bodyParams = crow::json::load(req.body);
+    auto contenedor = Sesion::valida_administrador(req)
+                          ? log->get_corte(0, tipo, f_ini, f_fin)
+                          : log->get_corte(Global::User::id, tipo, f_ini, f_fin);
 
-    auto tipo = bodyParams["tipo"].s();
-    auto f_ini = bodyParams["f_ini"].s();
-    auto f_fin = bodyParams["f_fin"].s();
-
-    crow::json::wvalue json;
-    json["log"] = crow::json::wvalue::list();
-
-    auto contenedor_log = Sesion::valida_administrador(req)
-                              ? log->get_corte(0, tipo, f_ini, f_fin)
-                              : log->get_corte(Global::User::id, tipo, f_ini, f_fin);
-
-    for (size_t i = 0; i < contenedor_log->at("Id").size(); i++)
+    Json lista = Json::array();
+    if (contenedor && contenedor->contains("Id"))
     {
-        json["log"][i]["id"] = std::stoull(contenedor_log->at("Id")[i]);
-        json["log"][i]["id_user"] = std::stoull(contenedor_log->at("IdUser")[i]);
-        json["log"][i]["tipo"] = contenedor_log->at("Tipo")[i];
-        json["log"][i]["descripcion"] = contenedor_log->at("Descripcion")[i];
-        json["log"][i]["ingreso"] = std::stoi(contenedor_log->at("Ingreso")[i]);
-        json["log"][i]["cambio"] = std::stoi(contenedor_log->at("Cambio")[i]);
-        json["log"][i]["total"] = std::stoi(contenedor_log->at("Total")[i]);
-        json["log"][i]["estatus"] = contenedor_log->at("Estatus")[i];
-        json["log"][i]["fecha"] = contenedor_log->at("Fecha")[i];
+        const size_t n = contenedor->at("Id").size();
+        for (size_t i = 0; i < n; ++i)
+        {
+            Json item = Json::object();
+            item.set("id", std::stoull(contenedor->at("Id")[i]))
+                .set("id_user", std::stoull(contenedor->at("IdUser")[i]))
+                .set("tipo", contenedor->at("Tipo")[i])
+                .set("descripcion", contenedor->at("Descripcion")[i])
+                .set("ingreso", std::stoi(contenedor->at("Ingreso")[i]))
+                .set("cambio", std::stoi(contenedor->at("Cambio")[i]))
+                .set("total", std::stoi(contenedor->at("Total")[i]))
+                .set("estatus", contenedor->at("Estatus")[i])
+                .set("fecha", contenedor->at("Fecha")[i]);
+            lista.push_back(std::move(item));
+        }
     }
 
-    return crow::response(json);
+    Json json = Json::object();
+    json.set("log", std::move(lista));
+    return HttpResponse::ok(json.dump());
 }
 
-crow::response LogData::get_log(const crow::request &req)
+HttpResponse LogData::get_log(const HttpRequest &req)
 {
     Sesion::valida_autorizacion(req, Global::User::Rol::Consulta_Movimientos);
 
-    auto bodyParams = crow::json::load(req.body);
-    auto tipo = bodyParams["tipo"].s();
-    auto f_ini = bodyParams["f_ini"].s();
-    auto f_fin = bodyParams["f_fin"].s();
-    auto pag = bodyParams["pag"].i();
+    Json body = Json::parse(req.body);
+    if (!body.is_object())
+        return HttpResponse::error(400, "JSON invalido");
+
+    const std::string tipo = body.get_string("tipo");
+    const std::string f_ini = body.get_string("f_ini");
+    const std::string f_fin = body.get_string("f_fin");
+    const int pag = static_cast<int>(body.get_int("pag"));
 
     auto log = std::make_unique<Log>();
     auto user = std::make_unique<Usuarios>();
+    auto contenedor = log->get_log(tipo, f_ini, f_fin, pag);
 
-    auto contenedor_log = log->get_log(tipo, f_ini, f_fin, pag);
+    Json log_list = Json::array();
+    size_t total_rows = 0;
 
-    crow::json::wvalue json;
-    json["total_rows"] = contenedor_log->at("Id").size();
-
-    // Crear el array como lista
-    crow::json::wvalue::list log_list;
-
-    // Llenar el array
-    for (size_t i = 0; i < contenedor_log->at("Id").size(); ++i)
+    if (contenedor && contenedor->contains("Id"))
     {
-        crow::json::wvalue log_entry;
-        log_entry["id"] = std::stoull(contenedor_log->at("Id")[i]);
-        log_entry["usuario"] = user->get_usuarios(std::stoull(contenedor_log->at("IdUser")[i]))->m_usuario;
-        log_entry["tipo"] = contenedor_log->at("Tipo")[i];
-        log_entry["descripcion"] = contenedor_log->at("Descripcion")[i];
-        log_entry["metodo"] = contenedor_log->at("Metodo")[i];
-        log_entry["ingreso"] = std::stoi(contenedor_log->at("Ingreso")[i]);
-        log_entry["cambio"] = std::stoi(contenedor_log->at("Cambio")[i]);
-        log_entry["total"] = std::stoi(contenedor_log->at("Total")[i]);
-        log_entry["estatus"] = contenedor_log->at("Estatus")[i];
-        log_entry["fecha"] = contenedor_log->at("Fecha")[i];
+        total_rows = contenedor->at("Id").size();
+        for (size_t i = 0; i < total_rows; ++i)
+        {
+            const auto id_log = std::stoull(contenedor->at("Id")[i]);
+            const auto id_usr = static_cast<int>(std::stoull(contenedor->at("IdUser")[i]));
+            auto u_obj = user->get_usuarios(id_usr);
 
-        auto bd_detalle = std::make_unique<DetalleMovimiento>();
-        auto detalle_movimiento = bd_detalle->get_detalle_movimiento(std::stoull(contenedor_log->at("Id")[i]));
+            Json log_entry = Json::object();
+            log_entry.set("id", id_log)
+                     .set("usuario", u_obj ? u_obj->m_usuario : "")
+                     .set("tipo", contenedor->at("Tipo")[i])
+                     .set("descripcion", contenedor->at("Descripcion")[i])
+                     .set("metodo", contenedor->at("Metodo")[i])
+                     .set("ingreso", std::stoi(contenedor->at("Ingreso")[i]))
+                     .set("cambio", std::stoi(contenedor->at("Cambio")[i]))
+                     .set("total", std::stoi(contenedor->at("Total")[i]))
+                     .set("estatus", contenedor->at("Estatus")[i])
+                     .set("fecha", contenedor->at("Fecha")[i]);
 
-        crow::json::wvalue::list detalle_list;
-        if (detalle_movimiento->contains("id"))
-            for (size_t j = 0; j < detalle_movimiento->at("id").size(); ++j)
+            auto bd_detalle = std::make_unique<DetalleMovimiento>();
+            auto detalle = bd_detalle->get_detalle_movimiento(id_log);
+
+            Json detalle_list = Json::array();
+            if (detalle && detalle->contains("id"))
             {
-                crow::json::wvalue det;
-                det["id_log"] = std::stoull(detalle_movimiento->at("id_log")[j]);
-                det["tipo_movimiento"] = detalle_movimiento->at("tipo_movimiento")[j];
-                det["denominacion"] = std::stoi(detalle_movimiento->at("denominacion")[j]);
-                det["cantidad"] = std::stoi(detalle_movimiento->at("cantidad")[j]);
-                det["creado_en"] = detalle_movimiento->at("creado_en")[j];
-
-                detalle_list.push_back(std::move(det));
+                for (size_t j = 0; j < detalle->at("id").size(); ++j)
+                {
+                    Json det = Json::object();
+                    det.set("id_log", std::stoull(detalle->at("id_log")[j]))
+                       .set("tipo_movimiento", detalle->at("tipo_movimiento")[j])
+                       .set("denominacion", std::stoi(detalle->at("denominacion")[j]))
+                       .set("cantidad", std::stoi(detalle->at("cantidad")[j]))
+                       .set("creado_en", detalle->at("creado_en")[j]);
+                    detalle_list.push_back(std::move(det));
+                }
             }
 
-        log_entry["detalle_movimiento"] = std::move(detalle_list);
-        log_list.push_back(std::move(log_entry));
+            log_entry.set("detalle_movimiento", std::move(detalle_list));
+            log_list.push_back(std::move(log_entry));
+        }
     }
 
-    // Asignar el array completo
-    json["log"] = std::move(log_list);
+    Json json = Json::object();
+    json.set("total_rows", total_rows)
+        .set("log", std::move(log_list));
 
-    return crow::response(json);
+    return HttpResponse::ok(json.dump());
 }
 
-crow::response LogData::get_levels(const crow::request &req)
+HttpResponse LogData::get_levels(const HttpRequest &req)
 {
-    bool tiene_pago = Sesion::tiene_permiso(req, Global::User::Rol::Pago);
-    bool tiene_consulta = Sesion::tiene_permiso(req, Global::User::Rol::Consulta_Efectivo);
-    bool tiene_carga = Sesion::tiene_permiso(req, Global::User::Rol::Carga);
-    bool tiene_fianza = Sesion::tiene_permiso(req, Global::User::Rol::Fianza);
-    bool tiene_retirada_cassette = Sesion::tiene_permiso(req, Global::User::Rol::Retirar_Casette);
+    const bool tiene_pago = Sesion::tiene_permiso(req, Global::User::Rol::Pago);
+    const bool tiene_consulta = Sesion::tiene_permiso(req, Global::User::Rol::Consulta_Efectivo);
+    const bool tiene_carga = Sesion::tiene_permiso(req, Global::User::Rol::Carga);
+    const bool tiene_fianza = Sesion::tiene_permiso(req, Global::User::Rol::Fianza);
+    const bool tiene_retirada_cassette = Sesion::tiene_permiso(req, Global::User::Rol::Retirar_Casette);
 
-    if (!tiene_pago && !tiene_consulta && !tiene_carga && !tiene_retirada_cassette) 
-        return crow::response(crow::status::UNAUTHORIZED, "Denegado");
+    if (!tiene_pago && !tiene_consulta && !tiene_carga && !tiene_retirada_cassette)
+        return HttpResponse::error(401, "Denegado");
 
-    crow::json::wvalue json_final;
+    Json json_final = Json::object();
     auto &hub = CashHub::instance();
     auto map = hub.obten_ultimo_snapshot_level();
 
-    for (auto const &[device_id, valor] : map)
+    for (const auto &[device_id, valor] : map)
     {
         const auto &niveles_hw = valor.levels;
-        std::string tipo_dispositivo = (valor.type == ffi::DeviceType::Coin) ? "COIN" : "BILL";
-        auto tipo_db = (valor.type == ffi::DeviceType::Coin) ? "Level_Coin" : "Level_Bill";
+        const std::string tipo_dispositivo = (valor.type == ffi::DeviceType::Coin) ? "COIN" : "BILL";
+        const std::string tipo_db = (valor.type == ffi::DeviceType::Coin) ? "Level_Coin" : "Level_Bill";
         auto config_db = std::make_unique<LevelCash>(tipo_db)->get_level_cash();
 
-        crow::json::wvalue::list levels_ofuscados;
+        Json levels_ofuscados = Json::array();
 
-        for (size_t i = 0; i < niveles_hw.size(); i++)
+        for (size_t i = 0; i < niveles_hw.size(); ++i)
         {
             const auto &item_hw = niveles_hw[i];
-            crow::json::wvalue level_item;
+            Json level_item = Json::object();
+            level_item.set("value", item_hw.value_cents);
 
-            level_item["value"] = item_hw.value_cents;
+            if (tiene_pago || tiene_consulta || tiene_carga)
+                level_item.set("storedInPayout", item_hw.stored_in_payout);
+            else
+                level_item.set_null("storedInPayout");
 
-            level_item["storedInPayout"] = (tiene_pago || tiene_consulta || tiene_carga) 
-                ? crow::json::wvalue(item_hw.stored_in_payout)
-                : crow::json::wvalue(nullptr);
+            if (tiene_retirada_cassette)
+                level_item.set("storedInCashbox", item_hw.stored_in_cashbox);
+            else
+                level_item.set_null("storedInCashbox");
 
-            level_item["storedInCashbox"] = tiene_retirada_cassette
-                ? crow::json::wvalue(item_hw.stored_in_cashbox)
-                : crow::json::wvalue(nullptr);
-
-            if (i < config_db->get_n_items() && (tiene_fianza || tiene_carga))
+            if (i < config_db.size() && config_db[i] && (tiene_fianza || tiene_carga))
             {
-                auto db_item = config_db->get_item(i);
-                level_item["Inmovilidad_Min"] = tiene_fianza 
-                    ? crow::json::wvalue(db_item->m_nivel_inmo_min) 
-                    : crow::json::wvalue(nullptr);
-                level_item["Inmovilidad"] = db_item->m_nivel_inmo;
-                level_item["Inmovilidad_Max"] = tiene_fianza 
-                    ? crow::json::wvalue(db_item->m_nivel_inmo_max) 
-                    : crow::json::wvalue(nullptr);
+                const auto &db_item = config_db[i];
+                if (tiene_fianza)
+                    level_item.set("Inmovilidad_Min", db_item->m_nivel_inmo_min);
+                else
+                    level_item.set_null("Inmovilidad_Min");
+
+                level_item.set("Inmovilidad", db_item->m_nivel_inmo);
+
+                if (tiene_fianza)
+                    level_item.set("Inmovilidad_Max", db_item->m_nivel_inmo_max);
+                else
+                    level_item.set_null("Inmovilidad_Max");
             }
 
             levels_ofuscados.push_back(std::move(level_item));
         }
 
-        json_final[device_id]["levels"] = std::move(levels_ofuscados);
-        json_final[device_id]["type"] = tipo_dispositivo;
+        Json dev_obj = Json::object();
+        dev_obj.set("levels", std::move(levels_ofuscados))
+               .set("type", tipo_dispositivo);
+        json_final.set(device_id.c_str(), std::move(dev_obj));
     }
 
-    return crow::response(crow::status::OK, json_final);
+    return HttpResponse::ok(json_final.dump());
 }

@@ -1,13 +1,17 @@
 #pragma once
+
+#include "model/configuracion.hpp"
 #include "view/config/empresa.hpp"
-#include "configuracion.hpp"
 
 class Empresa : public VEmpresa
 {
-private:
-    void init_data();
-    void actualiza_datos();
 public:
-    Empresa(BaseObjectType *cobject, const Glib::RefPtr<Gtk::Builder> &refBuilder);
-    ~Empresa();
+    explicit Empresa(adw::Widget &parent);
+    ~Empresa() override = default;
+
+    void init_data();
+
+private:
+    void actualiza_datos();
+    bool loading_ = false;
 };

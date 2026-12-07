@@ -1,13 +1,15 @@
 #pragma once
 
-#include <sigc++/sigc++.h>
-#include <condition_variable>
 #include <atomic>
-#include <thread>
-#include <string>
+#include <condition_variable>
+#include <cstdint>
 #include <mutex>
+#include <string>
+#include <thread>
 #include <vector>
+
 #include "essp_driver/src/lib.rs.h"
+#include "shared/signal.hpp"
 
 struct Conf
 {
@@ -47,8 +49,8 @@ public:
     ValidadorUnit();
     ~ValidadorUnit();
 
-    sigc::signal<void(const ffi::CashEvent &)> signal_event_received;
-    sigc::signal<void(const std::string &, const std::string &)> signal_error;
+    Signal<const ffi::CashEvent &> signal_event_received;
+    Signal<const std::string &, const std::string &> signal_error;
 
     size_t &property_poll_milli() { return poll_milli; }
     std::atomic<bool> &property_poll() { return poll; }
@@ -69,7 +71,6 @@ public:
     bool cambiar_ruta(int32_t valor_pesos, bool a_reciclador);
     bool vaciar_reciclador(bool smart_empty = true);
     void detener_pago();
-    
 
     uint32_t iniciar_pago_automatico(uint32_t monto_pesos, bool is_cambio);
     bool iniciar_pago_manual(const std::vector<ffi::PayoutItem> &piezas);

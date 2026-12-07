@@ -1,304 +1,127 @@
 #include "view/config/roles.hpp"
 
-VRoles::VRoles(BaseObjectType *cobject, const Glib::RefPtr<Gtk::Builder> &refBuilder) : m_builder{refBuilder},
-                                                                                        Gtk::Box(cobject)
+#include <utility>
+
+namespace
 {
-    for (int i = 1; i < 20; i++)
+constexpr std::array<const char *, 19> kPermisos = {
+    "Venta",
+    "Pago",
+    "Carga",
+    "Retirada",
+    "Cambio Manual",
+    "Cambio Automático",
+    "Ingresos",
+    "Enviar a casette",
+    "Retirada Casette",
+    "Consulta de Efectivo",
+    "Mov. Pendientes",
+    "Consulta Movimiento",
+    "Cierre con Faltantes",
+    "Estadísticas",
+    "Fianza",
+    "Mostrar Reportes",
+    "Configuración",
+    "Salir a Windows",
+    "Apagar el equipo",
+};
+} // namespace
+
+VRoles::VRoles(adw::Widget &parent)
+{
+    adw::Box row(parent, adw::Orientation::Horizontal, 12);
+    row.set_size_request(lv_pct(100), lv_pct(100));
+    row.set_padding(16);
+
+    // Columna izquierda: Usuarios
+    adw::Box left_col(row, adw::Orientation::Vertical, 8);
+    left_col.set_size_request(210, lv_pct(100));
+
+    adw::Label lbl_users(left_col, "Usuarios", ADW_FONT_HEADING, ADW_COLOR_FG);
+    users_scroll_ = adw::ScrollView(left_col, 6);
+    users_scroll_.set_flex_grow(1);
+    lv_obj_set_style_bg_color(users_scroll_.raw(), ADW_COLOR_VIEW_BG, 0);
+    lv_obj_set_style_bg_opa(users_scroll_.raw(), LV_OPA_COVER, 0);
+    lv_obj_set_style_radius(users_scroll_.raw(), 12, 0);
+    lv_obj_set_style_pad_row(users_scroll_.raw(), 4, 0);
+
+    // Columna derecha: 19 Permisos
+    adw::Box right_col(row, adw::Orientation::Vertical, 8);
+    right_col.set_flex_grow(1);
+    right_col.set_height(lv_pct(100));
+
+    adw::Label lbl_perms(right_col, "Permisos asignados", ADW_FONT_HEADING, ADW_COLOR_FG);
+    adw::ScrollView perms_scroll(right_col, 12);
+    perms_scroll.set_flex_grow(1);
+    lv_obj_set_style_bg_color(perms_scroll.raw(), ADW_COLOR_VIEW_BG, 0);
+    lv_obj_set_style_bg_opa(perms_scroll.raw(), LV_OPA_COVER, 0);
+    lv_obj_set_style_radius(perms_scroll.raw(), 12, 0);
+    lv_obj_set_style_pad_row(perms_scroll.raw(), 8, 0);
+
+    for (size_t i = 0; i < kPermisos.size(); ++i)
     {
-        this->v_rol[i - 1] = this->m_builder->get_widget<Gtk::CheckButton>("check_rol_" + std::to_string(i));
-        this->v_rol[i - 1]->set_sensitive(false);
+        lv_obj_t *cb = lv_checkbox_create(perms_scroll.raw());
+        lv_checkbox_set_text(cb, kPermisos[i]);
+        lv_obj_set_style_text_font(cb, ADW_FONT_BODY, 0);
+        lv_obj_set_style_text_color(cb, ADW_COLOR_FG, 0);
+        lv_obj_add_state(cb, LV_STATE_DISABLED);
+        v_rol_[i] = cb;
     }
-    this->v_tree_usuarios = this->m_builder->get_widget<Gtk::ColumnView>("tree_usuarios");
 }
 
-VRoles::~VRoles()
+void VRoles::clear_users()
 {
+    lv_obj_clean(users_scroll_.raw());
+    user_buttons_.clear();
 }
 
-namespace View
+void VRoles::add_user_item(const std::string &nombre, std::function<void()> on_select)
 {
-    const char *ui_roles = R"(<?xml version="1.0" encoding="UTF-8"?>
-<interface>
-    <object class="GtkBox" id="page_4">
-        <property name="spacing">10</property>
-        <child>
-            <object class="GtkScrolledWindow">
-                <child>
-                    <object class="GtkColumnView" id="tree_usuarios">
-                        <!-- <property name="enable-grid-lines">2</property>
-                        <property name="enable-search">false</property> -->
-                        <property name="hexpand">true</property>
-                        <property name="vexpand">true</property>
-                    </object>
-                </child>
-            </object>
-        </child>
-        <child>
-            <object class="GtkFrame">
-                <property name="label">Permisos</property>
-                <child>
-                    <object class="GtkGrid">
-                        <property name="column-homogeneous">true</property>
-                        <child>
-                            <object class="GtkCheckButton" id="check_rol_1">
-                                <property name="label">Venta</property>
-                                <property name="halign">1</property>
-                                <property name="margin-end">10</property>
-                                <property name="margin-start">10</property>
-                                <property name="valign">3</property>
-                                <layout>
-                                    <property name="column">0</property>
-                                    <property name="row">0</property>
-                                </layout>
-                            </object>
-                        </child>
-                        <child>
-                            <object class="GtkCheckButton" id="check_rol_2">
-                                <property name="label">Pago</property>
-                                <property name="halign">1</property>
-                                <property name="margin-end">10</property>
-                                <property name="margin-start">10</property>
-                                <property name="valign">3</property>
-                                <layout>
-                                    <property name="column">0</property>
-                                    <property name="row">1</property>
-                                </layout>
-                            </object>
-                        </child>
-                        <child>
-                            <object class="GtkCheckButton" id="check_rol_3">
-                                <property name="label">Carga</property>
-                                <property name="halign">1</property>
-                                <property name="margin-end">10</property>
-                                <property name="margin-start">10</property>
-                                <property name="valign">3</property>
-                                <layout>
-                                    <property name="column">0</property>
-                                    <property name="row">2</property>
-                                </layout>
-                            </object>
-                        </child>
-                        <child>
-                            <object class="GtkCheckButton" id="check_rol_4">
-                                <property name="label">Retirada</property>
-                                <property name="halign">1</property>
-                                <property name="margin-end">10</property>
-                                <property name="margin-start">10</property>
-                                <property name="valign">3</property>
-                                <layout>
-                                    <property name="column">0</property>
-                                    <property name="row">3</property>
-                                </layout>
-                            </object>
-                        </child>
-                        <child>
-                            <object class="GtkCheckButton" id="check_rol_5">
-                                <property name="label">Cambio Manual</property>
-                                <property name="halign">1</property>
-                                <property name="margin-end">10</property>
-                                <property name="margin-start">10</property>
-                                <property name="valign">3</property>
-                                <layout>
-                                    <property name="column">0</property>
-                                    <property name="row">4</property>
-                                </layout>
-                            </object>
-                        </child>
-                        <child>
-                            <object class="GtkCheckButton" id="check_rol_6">
-                                <property name="label">Cambio Automatico</property>
-                                <property name="halign">1</property>
-                                <property name="margin-end">10</property>
-                                <property name="margin-start">10</property>
-                                <property name="valign">3</property>
-                                <layout>
-                                    <property name="column">0</property>
-                                    <property name="row">5</property>
-                                </layout>
-                            </object>
-                        </child>
-                        <child>
-                            <object class="GtkCheckButton" id="check_rol_7">
-                                <property name="label">Ingresos</property>
-                                <property name="halign">1</property>
-                                <property name="margin-end">10</property>
-                                <property name="margin-start">10</property>
-                                <property name="valign">3</property>
-                                <layout>
-                                    <property name="column">0</property>
-                                    <property name="row">6</property>
-                                </layout>
-                            </object>
-                        </child>
-                        <child>
-                            <object class="GtkCheckButton" id="check_rol_8">
-                                <property name="label">Enviar a casette</property>
-                                <property name="halign">1</property>
-                                <property name="margin-end">10</property>
-                                <property name="margin-start">10</property>
-                                <property name="valign">3</property>
-                                <layout>
-                                    <property name="column">1</property>
-                                    <property name="row">0</property>
-                                </layout>
-                            </object>
-                        </child>
-                        <child>
-                            <object class="GtkCheckButton" id="check_rol_9">
-                                <property name="label">Retirada Casette</property>
-                                <property name="halign">1</property>
-                                <property name="margin-end">10</property>
-                                <property name="margin-start">10</property>
-                                <property name="valign">3</property>
-                                <layout>
-                                    <property name="column">1</property>
-                                    <property name="row">1</property>
-                                </layout>
-                            </object>
-                        </child>
-                        <child>
-                            <object class="GtkCheckButton" id="check_rol_10">
-                                <property name="label">Consulta de Efectivo</property>
-                                <property name="halign">1</property>
-                                <property name="margin-end">10</property>
-                                <property name="margin-start">10</property>
-                                <property name="valign">3</property>
-                                <layout>
-                                    <property name="column">1</property>
-                                    <property name="row">2</property>
-                                </layout>
-                            </object>
-                        </child>
-                        <child>
-                            <object class="GtkCheckButton" id="check_rol_11">
-                                <property name="label">Mov. Pendientes</property>
-                                <property name="halign">1</property>
-                                <property name="margin-end">10</property>
-                                <property name="margin-start">10</property>
-                                <property name="valign">3</property>
-                                <layout>
-                                    <property name="column">1</property>
-                                    <property name="row">3</property>
-                                </layout>
-                            </object>
-                        </child>
-                        <child>
-                            <object class="GtkCheckButton" id="check_rol_12">
-                                <property name="label">Consulta Movimiento</property>
-                                <property name="halign">1</property>
-                                <property name="margin-end">10</property>
-                                <property name="margin-start">10</property>
-                                <property name="valign">3</property>
-                                <layout>
-                                    <property name="column">1</property>
-                                    <property name="row">4</property>
-                                </layout>
-                            </object>
-                        </child>
-                        <child>
-                            <object class="GtkCheckButton" id="check_rol_13">
-                                <property name="label">Cierre con Faltantes</property>
-                                <property name="halign">1</property>
-                                <property name="margin-end">10</property>
-                                <property name="margin-start">10</property>
-                                <property name="valign">3</property>
-                                <layout>
-                                    <property name="column">1</property>
-                                    <property name="row">5</property>
-                                </layout>
-                            </object>
-                        </child>
-                        <child>
-                            <object class="GtkSeparator">
-                                <layout>
-                                    <property name="column">0</property>
-                                    <property name="row">8</property>
-                                    <property name="column-span">2</property>
-                                </layout>
-                            </object>
-                        </child>
-                        <child>
-                            <object class="GtkCheckButton" id="check_rol_14">
-                                <property name="label">Estadisticas</property>
-                                <property name="halign">1</property>
-                                <property name="margin-end">10</property>
-                                <property name="margin-start">10</property>
-                                <property name="valign">3</property>
-                                <layout>
-                                    <property name="column">0</property>
-                                    <property name="row">9</property>
-                                </layout>
-                            </object>
-                        </child>
-                        <child>
-                            <object class="GtkCheckButton" id="check_rol_15">
-                                <property name="label">Fianza</property>
-                                <property name="halign">1</property>
-                                <property name="margin-end">10</property>
-                                <property name="margin-start">10</property>
-                                <property name="valign">3</property>
-                                <layout>
-                                    <property name="column">0</property>
-                                    <property name="row">10</property>
-                                </layout>
-                            </object>
-                        </child>
-                        <child>
-                            <object class="GtkCheckButton" id="check_rol_16">
-                                <property name="label">Mostrar Reportes</property>
-                                <property name="halign">1</property>
-                                <property name="margin-end">10</property>
-                                <property name="margin-start">10</property>
-                                <property name="valign">3</property>
-                                <layout>
-                                    <property name="column">0</property>
-                                    <property name="row">11</property>
-                                </layout>
-                            </object>
-                        </child>
-                        <child>
-                            <object class="GtkCheckButton" id="check_rol_17">
-                                <property name="label">Configuracion</property>
-                                <property name="halign">1</property>
-                                <property name="margin-end">10</property>
-                                <property name="margin-start">10</property>
-                                <property name="valign">3</property>
-                                <layout>
-                                    <property name="column">1</property>
-                                    <property name="row">9</property>
-                                </layout>
-                            </object>
-                        </child>
-                        <child>
-                            <object class="GtkCheckButton" id="check_rol_18">
-                                <property name="label">Salir a Windows</property>
-                                <property name="halign">1</property>
-                                <property name="margin-end">10</property>
-                                <property name="margin-start">10</property>
-                                <property name="valign">3</property>
-                                <layout>
-                                    <property name="column">1</property>
-                                    <property name="row">10</property>
-                                </layout>
-                            </object>
-                        </child>
-                        <child>
-                            <object class="GtkCheckButton" id="check_rol_19">
-                                <property name="label">Apagar el equipo</property>
-                                <property name="halign">1</property>
-                                <property name="margin-end">10</property>
-                                <property name="margin-start">10</property>
-                                <property name="valign">3</property>
-                                <layout>
-                                    <property name="column">1</property>
-                                    <property name="row">11</property>
-                                </layout>
-                            </object>
-                        </child>
-                    </object>
-                </child>
-            </object>
-        </child>
-    </object>
-</interface>)";
+    lv_obj_t *btn = lv_button_create(users_scroll_.raw());
+    lv_obj_remove_style_all(btn);
+    lv_obj_set_size(btn, lv_pct(100), 40);
+    lv_obj_set_flex_flow(btn, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(btn, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_hor(btn, 12, 0);
+    lv_obj_set_style_radius(btn, 8, 0);
+    lv_obj_set_style_bg_color(btn, ADW_COLOR_FG, 0);
+    lv_obj_set_style_bg_opa(btn, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_bg_opa(btn, 28, LV_STATE_PRESSED);
+
+    lv_obj_t *lbl = lv_label_create(btn);
+    lv_label_set_text(lbl, nombre.c_str());
+    lv_obj_set_style_text_font(lbl, ADW_FONT_BODY, 0);
+    lv_obj_set_style_text_color(lbl, ADW_COLOR_FG, 0);
+    adw_set_clickable(lbl, false);
+
+    adw::detail::connect_raw(btn, LV_EVENT_CLICKED, [this, btn, cb = std::move(on_select)](lv_event_t *)
+    {
+        for (lv_obj_t *b : user_buttons_)
+            lv_obj_set_style_bg_opa(b, (b == btn) ? 32 : LV_OPA_TRANSP, 0);
+
+        if (cb)
+            cb();
+    });
+
+    user_buttons_.push_back(btn);
+}
+
+void VRoles::clear_permisos()
+{
+    for (lv_obj_t *cb : v_rol_)
+    {
+        if (cb)
+            lv_obj_remove_state(cb, LV_STATE_CHECKED);
+    }
+}
+
+void VRoles::set_permiso(size_t index, bool active)
+{
+    if (index >= v_rol_.size() || !v_rol_[index])
+        return;
+
+    if (active)
+        lv_obj_add_state(v_rol_[index], LV_STATE_CHECKED);
+    else
+        lv_obj_remove_state(v_rol_[index], LV_STATE_CHECKED);
 }

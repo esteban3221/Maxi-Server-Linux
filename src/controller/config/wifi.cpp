@@ -1,61 +1,168 @@
 #include "controller/config/wifi.hpp"
+#include "shared/global.hpp"
 
-Wifi::Wifi(BaseObjectType *cobject, const Glib::RefPtr<Gtk::Builder> &refBuilder) : VWifi(cobject, refBuilder)
+#include <cstdlib>
+#include <sstream>
+#include <thread>
+
+namespace
 {
-    this->v_btn_red->signal_clicked().connect([](){ std::system("nm-connection-editor &"); });
-    this->v_btn_redes->signal_clicked().connect(sigc::mem_fun(*this, &Wifi::on_btn_redes_clicked));
-    this->v_btn_regresar->signal_clicked().connect(sigc::mem_fun(*this, &Wifi::on_btn_regresar_clicked));
-    v_list_box_wifi->signal_map().connect(sigc::mem_fun(*this, &Wifi::on_show_map_wifi));
-    v_list_box_wifi->signal_row_activated().connect(sigc::mem_fun(*this, &Wifi::on_list_box_wifi_row_activated));
-    init_data();
+std::string trim_line(std::string s)
+{
+    while (!s.empty() && (s.back() == '\n' || s.back() == '\r' || s.back() == ' '))
+        s.pop_back();
+    return s;
+}
+} // namespace
+
+Wifi::Wifi(adw::Widget &parent)
+    : VWifi(parent)
+{
+    v_btn_red_.signal_clicked().connect([]()
+    {
+#ifndef ESP_PLATFORM
+        std::system("nm-connection-editor &");
+#endif
+    });
+
+    v_btn_redes_.signal_clicked().connect([this]()
+    {
+        v_stack_wifi_.set_visible_child("redes_wifi");
+        escanea_redes();
+    });
+
+    v_btn_regresar_.signal_clicked().connect([this]()
+    {
+        v_stack_wifi_.set_visible_child("status_red");
+    });
+
+    v_btn_refresh_.signal_clicked().connect([this]()
+    {
+        escanea_redes();
+    });
+
+    actualiza_estado_red();
 }
 
 Wifi::~Wifi()
 {
+    alive_->store(false);
+    status_timer_.stop();
 }
 
-void Wifi::init_dialog(const std::string &wifi_ssid)
+void Wifi::on_show()
 {
-    v_dialog.reset(new Gtk::MessageDialog(*Global::Widget::v_main_window, "Conectar WiFi", false, Gtk::MessageType::INFO, Gtk::ButtonsType::CANCEL, true));
-    v_dialog->add_button("Conectar", Gtk::ResponseType::OK)->add_css_class({"suggested-action"});
-    v_dialog->set_secondary_text("Se necesitan credenciales para conectarse a la red: <<" + wifi_ssid + ">>");
-
-    auto password_entry = Gtk::make_managed<Gtk::PasswordEntry>();
-    password_entry->property_placeholder_text() = "Contraseña";
-    v_dialog->get_content_area()->append(*password_entry);
-    password_entry->show();
-
-    v_dialog->signal_response().connect([this,password_entry, wifi_ssid](int response)
+    actualiza_estado_red();
+    status_timer_.start(5000, [this]()
     {
-        if(Gtk::ResponseType::OK == response)
-            {
-                std::string command = "nmcli dev wifi connect '" + wifi_ssid + "'";
-                command += " password '" + password_entry->get_text() + "'";
-                command += " &";
-
-                std::system(command.c_str());
-                v_stack_wifi->set_visible_child("status_red");
-            }
-            
-        v_dialog->close(); 
+        actualiza_estado_red();
+        return true;
     });
-
-    v_dialog->show();
 }
 
-void Wifi::on_list_box_wifi_row_activated(Gtk::ListBoxRow *row)
+void Wifi::on_hide()
 {
-    auto box = dynamic_cast<Gtk::Box*>(row->get_first_child());
-    auto box_label = dynamic_cast<Gtk::Box*>(box->get_first_child()->get_next_sibling());
-    auto label_ssid = dynamic_cast<Gtk::Label*>(box_label->get_first_child());
-
-    if (label_ssid)
-    {
-        init_dialog(std::string(label_ssid->get_text()));
-    }
+    status_timer_.stop();
 }
 
-std::vector<Wifi::NetworkInfo> Wifi::obten_datos_redes(const std::string &data)
+void Wifi::actualiza_estado_red()
+{
+    auto alive = alive_;
+    std::thread([this, alive]()
+    {
+        const std::string ssid = trim_line(Global::System::exec(
+            "nmcli -t -f name,device connection show --active 2>/dev/null | grep -v ':lo' | cut -d':' -f1 | head -n 1"));
+
+        const std::string ip_wlan = trim_line(Global::System::exec(
+            "for iface in wlan0 wlp2s0 wlo1; do "
+            "  ip=$(ip -o -4 addr show $iface 2>/dev/null | awk '{print $4}' | cut -d/ -f1); "
+            "  if [ -n \"$ip\" ]; then echo $ip; break; fi; "
+            "done"));
+
+        const std::string mac_wlan = trim_line(Global::System::exec(
+            "for iface in wlan0 wlp2s0 wlo1; do "
+            "  mac=$(cat /sys/class/net/$iface/address 2>/dev/null); "
+            "  if [ -n \"$mac\" ]; then echo $mac; break; fi; "
+            "done"));
+
+        const std::string ip_eth = trim_line(Global::System::exec(
+            "for iface in eth0 end0 enp0s31f6 enp0s20f0u1u4; do "
+            "  ip=$(ip -o -4 addr show $iface 2>/dev/null | awk '{print $4}' | cut -d/ -f1); "
+            "  if [ -n \"$ip\" ]; then echo $ip; break; fi; "
+            "done"));
+
+        const std::string mac_eth = trim_line(Global::System::exec(
+            "for iface in eth0 end0 enp0s31f6 enp0s20f0u1u4; do "
+            "  mac=$(cat /sys/class/net/$iface/address 2>/dev/null); "
+            "  if [ -n \"$mac\" ]; then echo $mac; break; fi; "
+            "done"));
+
+        adw::UiDispatcher::post([this, alive, ssid, ip_wlan, mac_wlan, ip_eth, mac_eth]()
+        {
+            if (!alive->load())
+                return;
+
+            v_lbl_red_[4].set_value(ssid.empty() ? "No conectado." : ssid);
+            v_lbl_red_[0].set_value(ip_wlan.empty() ? "- - - -" : ip_wlan);
+            v_lbl_red_[1].set_value(mac_wlan.empty() ? "--" : mac_wlan);
+            v_lbl_red_[2].set_value(ip_eth.empty() ? "No conectado." : ip_eth);
+            v_lbl_red_[3].set_value(mac_eth.empty() ? "--" : mac_eth);
+        });
+    }).detach();
+}
+
+void Wifi::escanea_redes()
+{
+    loading_.show("Escaneando redes...");
+    auto alive = alive_;
+
+    std::thread([this, alive]()
+    {
+        const std::string output = Global::System::exec(
+            "nmcli -t -f SSID,SIGNAL,SECURITY,BARS,IN-USE dev wifi 2>/dev/null");
+        auto redes = parsea_redes(output);
+
+        adw::UiDispatcher::post([this, alive, redes = std::move(redes)]()
+        {
+            if (!alive->load())
+                return;
+
+            loading_.close();
+            poblar_redes(redes, [this](const std::string &ssid)
+            {
+                abrir_dialogo_password(ssid);
+            });
+        });
+    }).detach();
+}
+
+void Wifi::abrir_dialogo_password(const std::string &ssid)
+{
+    adw::PromptDialog::show(
+        "Conectar Wi-Fi",
+        "Ingresa la contraseña para la red: " + ssid,
+        "Contraseña",
+        true,
+        "Cancelar",
+        "Conectar",
+        [this, ssid](std::string password)
+        {
+            if (password.empty())
+            {
+                adw::Toast::show("Contraseña vacía");
+                return;
+            }
+#ifndef ESP_PLATFORM
+            std::string cmd = "nmcli dev wifi connect '" + ssid + "' password '" + password + "' &";
+            std::system(cmd.c_str());
+#endif
+            v_stack_wifi_.set_visible_child("status_red");
+            adw::Toast::show("Conectando a " + ssid + "...");
+            actualiza_estado_red();
+        });
+}
+
+std::vector<VWifi::NetworkInfo> Wifi::parsea_redes(const std::string &data)
 {
     std::istringstream stream(data);
     std::string line;
@@ -63,119 +170,23 @@ std::vector<Wifi::NetworkInfo> Wifi::obten_datos_redes(const std::string &data)
 
     while (std::getline(stream, line))
     {
-        // Cada línea representa una red diferente
-        // Dividir la línea por ':' para obtener los campos
-        std::istringstream linestream(line);
+        std::istringstream ls(line);
         std::vector<std::string> fields;
         std::string field;
 
-        while (std::getline(linestream, field, ':'))
-        {
+        while (std::getline(ls, field, ':'))
             fields.push_back(field);
-        }
 
-        // Verificar que tenemos al menos los campos básicos
         if (fields.size() >= 5)
         {
-            NetworkInfo network;
-            network.ssid = fields[0];
-            network.signal = fields[1];
-            network.security = fields[2];
-            network.bars = fields[3];
-            network.is_connected = (fields[4] == "*");
-
-            networks.push_back(network);
+            NetworkInfo net;
+            net.ssid = fields[0];
+            net.signal = fields[1];
+            net.security = fields[2];
+            net.bars = fields[3];
+            net.is_connected = (fields[4] == "*");
+            networks.push_back(std::move(net));
         }
     }
     return networks;
-}
-
-void Wifi::on_show_map_wifi()
-{
-    std::thread([this]() 
-    {
-        v_list_box_wifi->remove_all();
-        escanea_redes();
-    }).detach();
-}
-
-void Wifi::escanea_redes()
-{
-    std::string stdout_output, stderr_output;
-    int exit_status = 0;
-
-    try
-    {
-        Glib::spawn_command_line_sync(
-            "nmcli -t -f SSID,SIGNAL,SECURITY,BARS,IN-USE dev wifi",
-            &stdout_output,
-            &stderr_output,
-            &exit_status);
-
-        if (exit_status != 0)
-        {
-            throw std::runtime_error("Command failed: " + stderr_output);
-        }
-    }
-    catch (const Glib::Error &error)
-    {
-        throw std::runtime_error("Glib spawn error: " + std::string(error.what()));
-    }
-
-    for (auto &&i : obten_datos_redes(stdout_output))
-    {
-        auto row = Gtk::make_managed<VWifi::VWifiRow>(i.ssid.empty() ? "[Red Oculta]" : i.ssid, i.security + " - " + i.signal + "%" + " " + i.bars);
-        v_list_box_wifi->append(*row);
-    }
-}
-
-void Wifi::on_btn_redes_clicked()
-{
-    v_stack_wifi->set_visible_child("redes_wifi");
-}
-
-void Wifi::on_btn_regresar_clicked()
-{
-    v_stack_wifi->set_visible_child("status_red");
-}
-
-void Wifi::init_data()
-{
-    Glib::signal_timeout().connect([this]() -> bool
-                                   {
-        const std::string SSID = Global::System::exec("nmcli -t -f name,device connection show --active | grep -v ':lo' | cut -d':' -f1");
-        
-        const std::string IP_WLAN = Global::System::exec(
-        "for iface in wlan0 wlp2s0; do "
-        "  ip=$(ip -o -4 addr show $iface 2>/dev/null | awk '{print $4}' | cut -d/ -f1); "
-        "  if [ ! -z \"$ip\" ]; then echo $ip; break; fi; "
-        "done");
-
-        const std::string MAC_WLAN = Global::System::exec(
-            "for iface in wlan0 wlp2s0; do "
-            "  mac=$(cat /sys/class/net/$iface/address 2>/dev/null); "
-            "  if [ ! -z \"$mac\" ]; then echo $mac; break; fi; "
-            "done");
-
-        const std::string IP_ETHERNET = Global::System::exec(
-            "for iface in eth0 end0 enp0s31f6 enp0s20f0u1u4; do "
-            "  ip=$(ip -o -4 addr show $iface 2>/dev/null | awk '{print $4}' | cut -d/ -f1); "
-            "  if [ ! -z \"$ip\" ]; then echo $ip; break; fi; "
-            "done");
-
-        const std::string MAC_ETHERNET = Global::System::exec(
-            "for iface in eth0 end0 enp0s31f6 enp0s20f0u1u4; do "
-            "  mac=$(cat /sys/class/net/$iface/address 2>/dev/null); "
-            "  if [ ! -z \"$mac\" ]; then echo $mac; break; fi; "
-            "done");
-            
-            // Especifico de la RPI 4
-            this->v_lbl_red[4]->set_text(SSID.empty() ? "No conectado." : SSID);
-            this->v_lbl_red[0]->set_text(IP_WLAN.empty() ? "- - - -" : IP_WLAN);
-            this->v_lbl_red[1]->set_text(MAC_WLAN.empty() ? "" : MAC_WLAN);
-
-            this->v_lbl_red[2]->set_text(IP_ETHERNET.empty() ? "No conectado." : IP_ETHERNET);
-            this->v_lbl_red[3]->set_text(MAC_ETHERNET.empty() ? "" : MAC_ETHERNET);
-
-        return true; }, 5000);
 }

@@ -1,109 +1,120 @@
 #include "controller/config/terminal.hpp"
+#include "shared/json.hpp"
 
-Terminal::Terminal(crow::SimpleApp& app)
+#include <memory>
+#include <string>
+
+Terminal::Terminal(IHttpServer &server)
 {
-    CROW_ROUTE(app, "/terminales").methods("GET"_method)(sigc::mem_fun(*this, &Terminal::get_all));
-    CROW_ROUTE(app, "/terminales/<string>").methods("GET"_method)(sigc::mem_fun(*this, &Terminal::get_by_id));
-    CROW_ROUTE(app, "/terminales/nueva").methods("POST"_method)(sigc::mem_fun(*this, &Terminal::nueva));
-    CROW_ROUTE(app, "/terminales/editar").methods("POST"_method)(sigc::mem_fun(*this, &Terminal::editar));
-    CROW_ROUTE(app, "/terminales/eliminar").methods("DELETE"_method)(sigc::mem_fun(*this, &Terminal::eliminar));
+    server.route(HttpMethod::GET,     "/terminales",          [this](const HttpRequest &r) { return get_all(r); });
+    server.route(HttpMethod::GET,     "/terminales/:id",      [this](const HttpRequest &r) { return get_by_id(r.param("id")); });
+    server.route(HttpMethod::POST,    "/terminales/nueva",    [this](const HttpRequest &r) { return nueva(r); });
+    server.route(HttpMethod::POST,    "/terminales/editar",   [this](const HttpRequest &r) { return editar(r); });
+    server.route(HttpMethod::DELETE_, "/terminales/eliminar", [this](const HttpRequest &r) { return eliminar(r); });
 }
 
-Terminal::~Terminal()
-{
-}
-
-crow::response Terminal::get_all(const crow::request &req)
+HttpResponse Terminal::get_all(const HttpRequest &)
 {
     auto terminales = std::make_unique<OTerminales>();
     auto contenedor_terminales = terminales->get_all();
 
-    crow::json::wvalue json;
-    json["terminales"] = crow::json::wvalue::list();
-
-    for (size_t i = 0; i < contenedor_terminales->at("id").size(); i++)
+    Json lista = Json::array();
+    if (contenedor_terminales && contenedor_terminales->contains("id"))
     {
-        json["terminales"][i]["id"] = contenedor_terminales->at("id")[i];
-        json["terminales"][i]["tipo"] = contenedor_terminales->at("tipo")[i];
-        json["terminales"][i]["alias"] = contenedor_terminales->at("alias")[i];
-        json["terminales"][i]["modo"] = contenedor_terminales->at("modo")[i];
-        json["terminales"][i]["predeterminado"] = std::stoi(contenedor_terminales->at("predeterminado")[i]) == 1;
-        json["terminales"][i]["descripcion"] = contenedor_terminales->at("descripcion")[i];
-        json["terminales"][i]["fecha_creado"] = contenedor_terminales->at("fecha_creado")[i];
+        const size_t n = contenedor_terminales->at("id").size();
+        for (size_t i = 0; i < n; ++i)
+        {
+            Json item = Json::object();
+            item.set("id", contenedor_terminales->at("id")[i])
+                .set("tipo", contenedor_terminales->at("tipo")[i])
+                .set("alias", contenedor_terminales->at("alias")[i])
+                .set("modo", contenedor_terminales->at("modo")[i])
+                .set("predeterminado", std::stoi(contenedor_terminales->at("predeterminado")[i]) == 1)
+                .set("descripcion", contenedor_terminales->at("descripcion")[i])
+                .set("fecha_creado", contenedor_terminales->at("fecha_creado")[i]);
+            lista.push_back(std::move(item));
+        }
     }
 
-    return crow::response(json);
+    Json json = Json::object();
+    json.set("terminales", std::move(lista));
+    return HttpResponse::ok(json.dump());
 }
 
-crow::response Terminal::get_by_id(const std::string &id)
+HttpResponse Terminal::get_by_id(const std::string &id)
 {
     auto terminales = std::make_unique<OTerminales>();
     auto terminal = terminales->get_by_id(id);
 
     if (!terminal)
-        return crow::response(404);
+        return HttpResponse::error(404, "Terminal no encontrada");
 
-    crow::json::wvalue json;
-    json["id"] = terminal->m_id;
-    json["tipo"] = terminal->m_tipo;
-    json["alias"] = terminal->m_alias;
-    json["modo"] = terminal->m_modo;
-    json["predeterminado"] = terminal->m_predeterminado;
-    json["descripcion"] = terminal->m_descripcion;
-    json["fecha_creado"] = terminal->m_fecha_creado.format_iso8601();
+    Json json = Json::object();
+    json.set("id", terminal->m_id)
+        .set("tipo", terminal->m_tipo)
+        .set("alias", terminal->m_alias)
+        .set("modo", terminal->m_modo)
+        .set("predeterminado", terminal->m_predeterminado)
+        .set("descripcion", terminal->m_descripcion)
+        .set("fecha_creado", terminal->m_fecha_creado.format_iso8601());
 
-    return crow::response(json);
+    return HttpResponse::ok(json.dump());
 }
 
-crow::response Terminal::nueva(const crow::request &req)
+HttpResponse Terminal::nueva(const HttpRequest &req)
 {
-    auto bodyParams = crow::json::load(req.body);
+    Json body = Json::parse(req.body);
+    if (!body.is_object())
+        return HttpResponse::error(400, "JSON invalido");
 
-    std::string id = bodyParams["id"].s();
-    std::string tipo = bodyParams["tipo"].s();
-    std::string alias = bodyParams["alias"].s();
-    std::string modo = bodyParams["modo"].s();
-    std::string access_token = bodyParams["access_token"].s();
-    // auto predeterminado = bodyParams["predeterminado"].b();
-    std::string descripcion = bodyParams["descripcion"].s();
+    auto terminal = MTerminales::create(
+        body.get_string("id"),
+        body.get_string("tipo"),
+        body.get_string("alias"),
+        body.get_string("modo"),
+        body.get_string("access_token"),
+        false,
+        body.get_string("descripcion"),
+        DateTime::now_local());
 
-    auto terminal = MTerminales::create(id, tipo, alias, modo, access_token, false, descripcion, Glib::DateTime::create_now_local());
     auto terminales = std::make_unique<OTerminales>();
     terminales->inserta(terminal);
 
-    return crow::response(crow::status::CREATED);
+    return HttpResponse::created();
 }
 
-crow::response Terminal::editar(const crow::request &req)
+HttpResponse Terminal::editar(const HttpRequest &req)
 {
-    auto bodyParams = crow::json::load(req.body);
+    Json body = Json::parse(req.body);
+    if (!body.is_object())
+        return HttpResponse::error(400, "JSON invalido");
 
-    std::string id = bodyParams["id"].s();
     auto terminales = std::make_unique<OTerminales>();
-    auto terminal = terminales->get_by_id(id);
+    auto terminal = terminales->get_by_id(body.get_string("id"));
     if (!terminal)
-        return crow::response(crow::status::CONFLICT);
+        return HttpResponse::error(409, "Terminal no encontrada");
 
-    terminal->m_tipo = bodyParams.has("tipo") ? (Glib::ustring)bodyParams["tipo"].s() : terminal->m_tipo;
-    terminal->m_alias = bodyParams.has("alias") ? (Glib::ustring)bodyParams["alias"].s() : terminal->m_alias;
-    terminal->m_modo = bodyParams.has("modo") ? (Glib::ustring)bodyParams["modo"].s() : terminal->m_modo;
-    terminal->m_predeterminado = bodyParams.has("predeterminado") ? bodyParams["predeterminado"].b() : terminal->m_predeterminado;
-    terminal->m_descripcion = bodyParams.has("descripcion") ? (Glib::ustring)bodyParams["descripcion"].s() : terminal->m_descripcion;
+    if (body.has("tipo"))           terminal->m_tipo = body.get_string("tipo");
+    if (body.has("alias"))          terminal->m_alias = body.get_string("alias");
+    if (body.has("modo"))           terminal->m_modo = body.get_string("modo");
+    if (body.has("predeterminado")) terminal->m_predeterminado = body.get_bool("predeterminado");
+    if (body.has("descripcion"))    terminal->m_descripcion = body.get_string("descripcion");
 
     terminales->edita(terminal);
     if (terminal->m_predeterminado)
         terminales->predetermina(terminal->m_id);
 
-    return crow::response(200);
+    return HttpResponse::ok();
 }
 
-crow::response Terminal::eliminar(const crow::request &req)
+HttpResponse Terminal::eliminar(const HttpRequest &req)
 {
-    auto bodyParams = crow::json::load(req.body);
-    std::string id = bodyParams["id"].s();
+    Json body = Json::parse(req.body);
+    if (!body.is_object())
+        return HttpResponse::error(400, "JSON invalido");
 
     auto terminales = std::make_unique<OTerminales>();
-    terminales->elimina(id);
+    terminales->elimina(body.get_string("id"));
 
-    return crow::response(200);
+    return HttpResponse::ok();
 }

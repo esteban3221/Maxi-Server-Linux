@@ -1,56 +1,60 @@
 #pragma once
-#include <condition_variable>
-#include <mutex>
 
-#include "view/metodo_pago.hpp"
-#include "model/configuracion.hpp"
+#include "controller/venta/dialmonto.hpp"
+#include "controller/venta/efectivo.hpp"
+#include "controller/venta/tarjeta.hpp"
+#include "core/interfaces/http_server.hpp"
 #include "model/log.hpp"
-#include "dialmonto.hpp"
-#include "global.hpp"
+#include "view/metodo_pago.hpp"
 
-// Metodos
-#include "efectivo.hpp"
-#include "tarjeta.hpp"
+#include <condition_variable>
+#include <cstdint>
+#include <memory>
+#include <mutex>
+#include <string>
 
-class MetodoPago : public VMetodoPago
+class MetodoPago final : public VMetodoPago
 {
-private:
+public:
     enum class Metodo
     {
-        EFECTIVO,
-        TARJETA,
-        MIXTO,
-        NINGUNO
-    } metodo_seleccionado;
+        EFECTIVO = 0,
+        TARJETA  = 1,
+        MIXTO    = 2,
+        NINGUNO  = 3
+    };
 
-    std::string get_metodo_nombre(Metodo);
-    std::condition_variable cv_finalizado;
-    std::mutex mtx_espera;
+    MetodoPago(adw::Widget &parent, IHttpServer &server);
+    ~MetodoPago() override = default;
 
-    bool transaccion_terminada = false;
-    Glib::RefPtr<MLog> m_log;
-    Log log;
-    bool is_view_ingreso, is_mixto;
-    size_t total_original = 0;
-    Efectivo *efectivo_controller;
-    std::unique_ptr<Tarjeta> tarjeta_controller;
-    DialMonto *dial_monto;
+    void on_show();
+
+private:
+    HttpResponse procesa_pago(const HttpRequest &req);
+    Metodo obtener_metodo_predeterminado();
+    void pagar_por_metodo(Metodo metodo, size_t remanente = 0);
+    void cancelacion_completa();
+    static std::string get_metodo_nombre(Metodo m);
 
     void btn_efectivo_on_click();
     void btn_tarjeta_on_click();
     void btn_diferido_on_click();
     void btn_cancelar_on_click();
-    void on_dial_monto_entered(u_int64_t monto);
-    void on_show_map();
-    void cancelacion_completa();
-    void reset_log();
+    void on_dial_monto_entered(uint64_t monto);
 
-    Metodo obtener_metodo_predeterminado();
-    void pagar_por_metodo(Metodo metodo, size_t remanente = 0);
+    std::unique_ptr<Efectivo> efectivo_controller_;
+    std::unique_ptr<Tarjeta> tarjeta_controller_;
+    std::unique_ptr<DialMonto> dial_monto_;
 
-    crow::response procesa_pago(const crow::request &req);
+    Log log_;
+    std::shared_ptr<MLog> m_log_;
+    int64_t total_original_ = 0;
 
-public:
-    MetodoPago(BaseObjectType *cobject, const Glib::RefPtr<Gtk::Builder> &refBuilder, crow::SimpleApp &app);
-    ~MetodoPago();
+    Metodo metodo_seleccionado_ = Metodo::NINGUNO;
+    bool is_mixto_ = false;
+    bool is_view_ingreso_ = false;
+    bool transaccion_terminada_ = true;
+
+    std::condition_variable cv_finalizado_;
+    std::mutex mtx_espera_;
 };

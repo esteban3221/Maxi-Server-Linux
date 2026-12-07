@@ -3,7 +3,17 @@ project("Maxicajero Server Local" VERSION 3.0.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
-set(CMAKE_CXX_FLAGS_RELEASE "-O3 -fPIC -march=native -flto=auto -fno-semantic-interposition")
+
+if(ESP_PLATFORM OR CMAKE_SYSTEM_NAME STREQUAL "EspIdf")
+    set(IS_ESP_IDF TRUE)
+else()
+    set(IS_ESP_IDF FALSE)
+endif()
+
+if(NOT IS_ESP_IDF)
+    set(CMAKE_CXX_FLAGS_RELEASE "-O3 -fPIC -march=native -flto=auto -fno-semantic-interposition")
+endif()
+
 string(TOLOWER "${CMAKE_SYSTEM_PROCESSOR}" ARCH_NAME)
 set(EXECUTABLE_NAME "Maxicajero-Server-${ARCH_NAME}")
 
@@ -35,29 +45,42 @@ if(CCACHE_FOUND)
     message(STATUS "Usando ccache para acelerar compilaciones")
 endif()
 
-message(STATUS "${PROJECT_NAME} v${PROJECT_VERSION} (Build ${PROJECT_VERSION_BUILD})${ARCH_NAME}")
+message(STATUS "${PROJECT_NAME} v${PROJECT_VERSION} (Build ${PROJECT_VERSION_BUILD}) [${ARCH_NAME}]")
 
 option(ENABLE_PRETTY_JSON "Activar formato visual para JSON en logs" OFF)
 if(ENABLE_PRETTY_JSON)
     add_compile_definitions(MODO_DEBUG_JSON)
 endif()
 
+include(FetchContent)
 
-if(NOT ESP_PLATFORM AND NOT CMAKE_SYSTEM_NAME STREQUAL "EspIdf")
+# ================= DEPENDENCIAS DESKTOP (LINUX + LVGL/SDL2) =================
+if(NOT IS_ESP_IDF)
     find_package(Crow REQUIRED)
     find_package(PkgConfig REQUIRED)
     find_package(OpenSSL REQUIRED)
     find_package(cpr REQUIRED)
-    pkg_check_modules(GTKMM REQUIRED gtkmm-4.0)
-    pkg_check_modules(LIBNOTIFY REQUIRED libnotify)
-    pkg_check_modules(QRENCODE REQUIRED IMPORTED_TARGET libqrencode)
-    pkg_check_modules(UDEV REQUIRED libudev)
+    pkg_check_modules(UDEV REQUIRED IMPORTED_TARGET libudev)
+    pkg_check_modules(CJSON REQUIRED IMPORTED_TARGET libcjson)
     find_package(SQLite3 REQUIRED)
     find_package(GTest REQUIRED)
+
+    # LVGL 9.6: lee lv_conf.h en configure y resuelve/enlaza SDL2 automáticamente
+    set(LV_BUILD_CONF_PATH "${CMAKE_CURRENT_SOURCE_DIR}/include/ui/lv_conf.h" CACHE PATH "" FORCE)
+    set(LV_BUILD_SET_CONFIG_OPTS ON CACHE BOOL "" FORCE)
+    set(CONFIG_LV_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+    set(CONFIG_LV_BUILD_DEMOS OFF CACHE BOOL "" FORCE)
+
+    FetchContent_Declare(
+        lvgl
+        GIT_REPOSITORY https://github.com/lvgl/lvgl.git
+        GIT_TAG v9.6.0
+        GIT_SHALLOW TRUE
+    )
+    FetchContent_MakeAvailable(lvgl)
 endif()
 
 # ================= RUST INTEGRATION (CORROSION) =================
-include(FetchContent)
 FetchContent_Declare(
     Corrosion
     GIT_REPOSITORY https://github.com/corrosion-rs/corrosion.git
@@ -68,8 +91,15 @@ FetchContent_MakeAvailable(Corrosion)
 # Importamos el crate ubicado en lib/essp_driver
 corrosion_import_crate(MANIFEST_PATH lib/essp_driver/Cargo.toml)
 
+# ================= FUENTES LATIN-1 PARA LVGL =================
+# Ajusta la carpeta si tus font_adw_*.c están en otro directorio (ej. src/ui/fonts/)
+file(GLOB UI_FONT_SOURCES CONFIGURE_DEPENDS
+    "${CMAKE_CURRENT_SOURCE_DIR}/assets/fonts/*.c"
+)
+
 set(SOURCES
     src/main.cpp
+    ${UI_FONT_SOURCES}
     #===================MODEL===================
     src/model/log.cpp
     src/model/level_cash.cpp
@@ -106,7 +136,7 @@ set(SOURCES
     src/controller/session.cpp
     src/controller/main_window.cpp
     src/controller/pago.cpp
-    src/controller/pago_manual.cpp
+    #src/controller/pago_manual.cpp
     src/controller/refill.cpp
     src/controller/config.cpp
     src/controller/configuracion.cpp
@@ -114,7 +144,7 @@ set(SOURCES
     src/controller/nuevo_nip.cpp
     src/controller/log.cpp
     src/controller/config/terminal.cpp
-    src/controller/config/print_operation.cpp
+    # src/controller/config/print_operation.cpp  # <- GTK PrintOperation; reemplazar por driver ESC/POS
     src/controller/config/validador.cpp
     src/controller/config/empresa.cpp
     src/controller/config/general.cpp
@@ -142,28 +172,33 @@ add_subdirectory(lib/Sqlit3-cpp-lib/)
 
 add_executable(${EXECUTABLE_NAME} ${SOURCES})
 
-if(ESP_PLATFORM OR CMAKE_SYSTEM_NAME STREQUAL "EspIdf")
-    target_link_libraries(${EXECUTABLE_NAME}
-        PRIVATE
+target_compile_definitions(${EXECUTABLE_NAME} PRIVATE
+    LV_LVGL_H_INCLUDE_SIMPLE
+)
+
+if(IS_ESP_IDF)
+    target_sources(${EXECUTABLE_NAME} PRIVATE
+        src/platform/http_server_esp.cpp
+    )
+    target_link_libraries(${EXECUTABLE_NAME} PRIVATE
         essp_driver
     )
 else()
-    target_link_libraries(${EXECUTABLE_NAME}
-        PUBLIC
+    target_sources(${EXECUTABLE_NAME} PRIVATE
+        src/platform/http_server_crow.cpp
+    )
+    target_link_libraries(${EXECUTABLE_NAME} PRIVATE
         Sqlite-cpp
         essp_driver
-        ${UDEV_LIBRARIES}
-        ${GTKMM_LIBRARIES}
-        ${LIBNOTIFY_LIBRARIES}
+        lvgl::lvgl
+        PkgConfig::UDEV
+        PkgConfig::CJSON
         cpr::cpr
         Crow::Crow
-        PkgConfig::QRENCODE
     )
 endif()
 
 target_include_directories(${EXECUTABLE_NAME} PRIVATE
-    ${GTKMM_INCLUDE_DIRS}
-    ${LIBNOTIFY_INCLUDE_DIRS}
     ${CMAKE_CURRENT_BINARY_DIR}/include
     ${CMAKE_CURRENT_SOURCE_DIR}/include
     ${CMAKE_CURRENT_SOURCE_DIR}/include/core
@@ -178,9 +213,12 @@ target_include_directories(${EXECUTABLE_NAME} PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/include/db
     ${CMAKE_CURRENT_SOURCE_DIR}/include/model
     ${CMAKE_CURRENT_SOURCE_DIR}/include/shared
-    # Cabeceras autogeneradas por cxx-build en build.rs
+    ${CMAKE_CURRENT_SOURCE_DIR}/include/ui
+    ${CMAKE_CURRENT_SOURCE_DIR}/assets/fonts
     ${CMAKE_CURRENT_SOURCE_DIR}/lib/essp_driver/generated
 )
 
-enable_testing()
-add_subdirectory(test)
+if(NOT IS_ESP_IDF)
+    enable_testing()
+    add_subdirectory(test)
+endif()

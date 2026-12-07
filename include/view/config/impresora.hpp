@@ -1,26 +1,24 @@
 #pragma once
-#include <gtkmm.h>
-#include "global.hpp"
 
-class VImpresora : public Gtk::Box
+#include "adw_lvgl.h"
+
+#include <array>
+#include <string>
+
+class VImpresora
 {
-private:
-    Glib::RefPtr<Gtk::Builder> m_builder;
+public:
+    explicit VImpresora(adw::Widget &parent);
+    virtual ~VImpresora() = default;
+
+    VImpresora(const VImpresora &) = delete;
+    VImpresora &operator=(const VImpresora &) = delete;
 
 protected:
-    Gtk::TextView *v_text_ticket = nullptr;
-    Gtk::ListBox *v_list_config = nullptr;
-    Gtk::ListBox *v_list_config_visualizacion = nullptr;
-    Gtk::ListBox *v_list_config_test = nullptr;
+    void set_ticket_preview(const std::string &text);
 
-    Gtk::CheckButton *v_check_config[6]{nullptr};
-    
-public:
-    VImpresora(BaseObjectType *cobject, const Glib::RefPtr<Gtk::Builder> &refBuilder);
-    ~VImpresora();
+    adw::SwitchRow v_switch_impresion_;
+    std::array<adw::CheckRow, 6> v_check_config_;
+    adw::NavRow v_row_test_;
+    adw::Label v_lbl_ticket_;
 };
-
-namespace View
-{
-   extern const char *ui_impresora;
-}

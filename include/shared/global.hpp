@@ -1,11 +1,17 @@
 #pragma once
 
-#include <crow.h>
-#include <libnotify/notify.h>
-#include "view/cortinilla_carga.hpp"
-#include <cpr/cpr.h>
 #include <atomic>
-#include <gtkmm.h>
+#include <cstdint>
+#include <functional>
+#include <map>
+#include <mutex>
+#include <queue>
+#include <stdexcept>
+#include <string>
+#include <unordered_map>
+
+#include <crow.h>
+#include <cpr/cpr.h>
 
 #define RESET "\033[0m"
 #define BLACK "\033[30m"              /* Black */
@@ -25,35 +31,35 @@
 #define BOLDCYAN "\033[1m\033[36m"    /* Bold Cyan */
 #define BOLDWHITE "\033[1m\033[37m"   /* Bold White */
 
-struct AuthException : public std::runtime_error {
+class ViewCarga;
+class ViewStack;
+
+struct AuthException : public std::runtime_error
+{
     int http_code;
-    AuthException(int code, const std::string& msg)
+    AuthException(int code, const std::string &msg)
         : std::runtime_error(msg), http_code(code) {}
 };
 
-struct BadRequestError    : AuthException { BadRequestError(const std::string& m) : AuthException(400, m) {} };
-struct UnauthorizedError  : AuthException { UnauthorizedError(const std::string& m) : AuthException(401, m) {} };
-struct ForbiddenError     : AuthException { ForbiddenError(const std::string& m) : AuthException(403, m) {} };
-struct ServerError        : AuthException { ServerError(const std::string& m) : AuthException(500, m) {} };
+struct BadRequestError   : AuthException { BadRequestError(const std::string &m)   : AuthException(400, m) {} };
+struct UnauthorizedError : AuthException { UnauthorizedError(const std::string &m) : AuthException(401, m) {} };
+struct ForbiddenError    : AuthException { ForbiddenError(const std::string &m)    : AuthException(403, m) {} };
+struct ServerError       : AuthException { ServerError(const std::string &m)       : AuthException(500, m) {} };
 
-
-// por conveniencia algunas cosas estan en ingles
 namespace Global
 {
     namespace Widget
     {
-        // manejador global de vistas
-        extern Gtk::Stack *v_main_stack;
-        extern Gtk::Window *v_main_window;
+        // Nombre de la vista activa (reemplaza v_main_stack->get_visible_child_name())
+        extern std::string vista_actual;
+        extern ViewStack *v_main_stack;
+        extern std::string vista_actual;
         extern ViewCarga *v_view_carga;
-        namespace Refill
-        {
-            extern Gtk::ColumnView *v_tree_reciclador_monedas, *v_tree_reciclador_billetes;
-        } // namespace Refill
+
         namespace Impresora
         {
             extern bool state_vizualizacion[6];
-            extern Gtk::Switch *v_switch_impresion;
+            extern std::atomic<bool> impresion_activa;
         } // namespace Impresora
     } // namespace Widget
 
@@ -62,7 +68,7 @@ namespace Global
         extern std::string Current;
         extern int id;
 
-        enum class Rol : u_int16_t
+        enum class Rol : uint16_t
         {
             Venta = 1,
             Pago,
@@ -91,59 +97,31 @@ namespace Global
         extern crow::json::wvalue obten_cambio(int &cambio, std::map<int, int> &reciclador, bool is_cambio = false);
         extern bool is_ok;
         extern int total_anterior(const std::map<int, int> &map);
-        extern int find_position(const std::unordered_map<int, int>& index_map, int value);
+        extern int find_position(const std::unordered_map<int, int> &index_map, int value);
     } // namespace Utility
 
     namespace System
     {
         extern std::string exec(const char *cmd);
         extern std::string formatTime(int seconds);
-        extern void showNotify(const char *title, const char *subtitle, const char *type);
-
+        extern void showNotify(const char *title, const char *subtitle, const char *type = nullptr);
         extern bool stob(const std::string &data);
     } // namespace System
 
     class Async
     {
-    private:
-        std::queue<std::function<void()>> dispatch_queue;
-        std::mutex dispatch_queue_mutex;
-
     public:
-        Async(/* args */) {};
-        ~Async() {};
+        Async() = default;
+        ~Async() = default;
 
-        Glib::Dispatcher dispatcher;
+        // Llamar una vez tras lv_init() para drenar tareas en el hilo de LVGL
+        static void init_pump(uint32_t period_ms = 16);
+        static void process_pending();
+        static void post_to_gui(std::function<void()> func);
+
+        // Compatibilidad con controladores existentes
         void on_dispatcher_emit();
         void dispatch_to_gui(std::function<void()> func);
     };
 
-    inline void Async::on_dispatcher_emit()
-    {
-        std::function<void()> func;
-        {
-            std::lock_guard<std::mutex> lock(dispatch_queue_mutex);
-            if (!dispatch_queue.empty())
-            {
-                func = dispatch_queue.front();
-                dispatch_queue.pop();
-            }
-        }
-        if (func)
-        {
-            func();
-        }
-    }
-
-    inline void Async::dispatch_to_gui(std::function<void()> func)
-    {
-        {
-            std::lock_guard<std::mutex> lock(dispatch_queue_mutex);
-            dispatch_queue.push(func);
-        }
-        dispatcher.emit();
-    }
-
-
-
-} // namespace Helper
+} // namespace Global

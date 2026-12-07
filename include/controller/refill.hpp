@@ -1,49 +1,60 @@
 #pragma once
-#include "view/refill.hpp"
-#include "level_cash.hpp"
 
-#include "log.hpp"
+#include <condition_variable>
+#include <cstddef>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <vector>
+
 #include "controller/config/impresora.hpp"
-#include <map>
+#include "core/hub_cash.hpp"
+#include "core/interfaces/http_server.hpp"
+#include "model/level_cash.hpp"
+#include "model/log.hpp"
+#include "shared/json.hpp"
+#include "view/refill.hpp"
 
 class Refill final : public VRefill
 {
-protected:
-    void on_show_map();
-    void on_credit(const ffi::CashEvent &ev);
-    void on_error(const std::string &device, const std::string &error); // este es el canal para escuchar cuando se remueva el cashbox
+public:
+    Refill(adw::Widget &parent, IHttpServer &server);
+    ~Refill() override = default;
+
+    void on_show();
 
 private:
-    CashHub &hub = CashHub::instance();
-    Log log;
-    Glib::RefPtr<MLog> t_log;
-    bool cancelado, transaccion_terminada = false;
-    size_t cashbox_level;
-    std::condition_variable cv_finalizado;
-    Glib::RefPtr<Gtk::ColumnViewColumn> column_cassette;
-    std::mutex mtx_espera;
-    
+    void on_credit(const ffi::CashEvent &ev);
+    void on_error(const std::string &device, const std::string &error);
+
     void deten();
-    void reset_log(const crow::json::rvalue &param);
-    void init_data(Gtk::ColumnView *vcolumn, const std::string &tabla);
+    void reset_log(const Json &param);
     void on_cancela_retirada();
-    size_t calcula_total(const std::string &type, const std::shared_ptr<Gio::ListStore<MLevelCash>> &list_store);
+    void refresca_totales_ui();
 
-    // websocket
-    void on_wb_socket_open(crow::websocket::connection &conn);
-    void on_wb_socket_close(crow::websocket::connection &conn, const std::string &reason, uint16_t code);
-    void on_wb_socket_message(crow::websocket::connection &conn, const std::string &data, bool is_binary);
-    crow::websocket::connection *conn_ = nullptr;
-    void envia_mensaje_wb(const std::string &device, const Glib::RefPtr<MLevelCash> &item);
-        
-    crow::response inicia(const crow::request &req);
-    crow::response deten_remoto(const crow::request &req);
-    crow::response update_imovilidad(const crow::request &req);
+    void on_wb_socket_open(IWebSocketConnection &conn);
+    void on_wb_socket_close(IWebSocketConnection &conn, const std::string &reason, uint16_t code);
+    void on_wb_socket_message(IWebSocketConnection &conn, const std::string &data, bool is_binary);
+    void envia_mensaje_wb(const std::string &device, const std::shared_ptr<MLevelCash> &item);
 
-    crow::response transpaso(const crow::request &req);
-    crow::response retirada(const crow::request &req);
+    HttpResponse inicia(const HttpRequest &req);
+    HttpResponse deten_remoto(const HttpRequest &req);
+    HttpResponse update_imovilidad(const HttpRequest &req);
+    HttpResponse transpaso(const HttpRequest &req);
+    HttpResponse retirada(const HttpRequest &req);
 
-public:
-    Refill(BaseObjectType *cobject, const Glib::RefPtr<Gtk::Builder> &refBuilder, crow::SimpleApp& app);
-    ~Refill();
+    CashHub &hub_ = CashHub::instance();
+    Log log_;
+    std::shared_ptr<MLog> t_log_;
+    bool cancelado_ = false;
+    bool transaccion_terminada_ = false;
+    size_t cashbox_level_ = 0;
+
+    std::mutex mtx_data_;
+    std::vector<std::shared_ptr<MLevelCash>> monedas_;
+    std::vector<std::shared_ptr<MLevelCash>> billetes_;
+
+    std::condition_variable cv_finalizado_;
+    std::mutex mtx_espera_;
+    IWebSocketConnection *conn_ = nullptr;
 };

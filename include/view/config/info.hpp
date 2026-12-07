@@ -1,20 +1,21 @@
 #pragma once
-#include <gtkmm.h>
 
-class VInfo : public Gtk::Box
+#include "adw_lvgl.h"
+
+#include <array>
+#include <string>
+
+class VInfo
 {
-private:
-    Glib::RefPtr<Gtk::Builder> m_builder;
+public:
+    explicit VInfo(adw::Widget &parent);
+    virtual ~VInfo() = default;
+
+    VInfo(const VInfo &) = delete;
+    VInfo &operator=(const VInfo &) = delete;
 
 protected:
-    Gtk::EditableLabel *v_list_info_system[6]{nullptr};
+    void set_info_value(size_t index, const std::string &value);
 
-public:
-    VInfo(BaseObjectType *cobject, const Glib::RefPtr<Gtk::Builder> &refBuilder);
-    ~VInfo();
+    std::array<adw::ValueRow, 6> v_list_info_system_;
 };
-
-namespace View
-{
-    extern const char *ui_info;
-}

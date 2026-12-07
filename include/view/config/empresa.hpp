@@ -1,20 +1,18 @@
 #pragma once
-#include <gtkmm.h>
 
-class VEmpresa : public Gtk::Box
+#include "adw_lvgl.h"
+
+#include <array>
+
+class VEmpresa
 {
-private:
-    Glib::RefPtr<Gtk::Builder> m_builder;
+public:
+    explicit VEmpresa(adw::Widget &parent);
+    virtual ~VEmpresa() = default;
+
+    VEmpresa(const VEmpresa &) = delete;
+    VEmpresa &operator=(const VEmpresa &) = delete;
 
 protected:
-    Gtk::Entry *v_list_ety_datos[5]{nullptr};
-
-public:
-    VEmpresa(BaseObjectType *cobject, const Glib::RefPtr<Gtk::Builder> &refBuilder);
-    ~VEmpresa();
+    std::array<adw::EntryRow, 5> v_list_ety_datos_;
 };
-
-namespace View
-{
-   extern const char *ui_empresa;
-}

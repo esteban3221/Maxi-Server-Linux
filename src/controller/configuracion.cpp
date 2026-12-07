@@ -1,419 +1,448 @@
 #include "controller/configuracion.hpp"
+#include "adw_lvgl.h"
+#include "controller/session.hpp"
+#include "shared/json.hpp"
+#include "shared/media_paths.hpp"
+#include "ui/view_stack.hpp"
 
-CConfiguracion::CConfiguracion(crow::SimpleApp &app)
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <memory>
+#include <stdexcept>
+#include <string>
+
+namespace
 {
-    CROW_ROUTE(app, "/configuracion/actualiza_impresion").methods("POST"_method)(sigc::mem_fun(*this, &CConfiguracion::actualiza_impresion));
-    CROW_ROUTE(app, "/configuracion/actualiza_informacion_empresa").methods("POST"_method)(sigc::mem_fun(*this, &CConfiguracion::actualiza_informacion_empresa));
-    CROW_ROUTE(app, "/configuracion/actualiza_operaciones").methods("POST"_method)(sigc::mem_fun(*this, &CConfiguracion::actualiza_operaciones));
-
-    CROW_ROUTE(app, "/configuracion/get_informacion_empresa").methods("GET"_method)(sigc::mem_fun(*this, &CConfiguracion::get_informacion_empresa));
-    CROW_ROUTE(app, "/configuracion/get_informacion_sistema").methods("GET"_method)(sigc::mem_fun(*this, &CConfiguracion::get_informacion_sistema));
-    CROW_ROUTE(app, "/configuracion/get_informacion_impresora").methods("GET"_method)(sigc::mem_fun(*this, &CConfiguracion::get_informacion_impresora));
-    CROW_ROUTE(app, "/configuracion/get_informacion_operaciones").methods("GET"_method)(sigc::mem_fun(*this, &CConfiguracion::get_informacion_operaciones));
-
-    CROW_ROUTE(app, "/configuracion/test_impresion").methods("GET"_method)(sigc::mem_fun(*this, &CConfiguracion::test_impresion));
-    CROW_ROUTE(app, "/configuracion/reiniciar").methods("GET"_method)(sigc::mem_fun(*this, &CConfiguracion::reiniciar));
-    CROW_ROUTE(app, "/configuracion/apagar").methods("GET"_method)(sigc::mem_fun(*this, &CConfiguracion::apagar));
-    CROW_ROUTE(app, "/configuracion/desactiva_carrousel").methods("GET"_method)(sigc::mem_fun(*this, &CConfiguracion::desactiva_carrousel));
-
-    CROW_ROUTE(app, "/configuracion/custom_command").methods("POST"_method)(sigc::mem_fun(*this, &CConfiguracion::custom_command));
-    CROW_ROUTE(app, "/configuracion/actualiza_pos").methods("POST"_method)(sigc::mem_fun(*this, &CConfiguracion::actualiza_pos));
-    CROW_ROUTE(app, "/configuracion/sube_imagen_pos").methods("POST"_method)(sigc::mem_fun(*this, &CConfiguracion::sube_imagen_pos));
-    CROW_ROUTE(app, "/configuracion/sube_carpeta_pos").methods("POST"_method)(sigc::mem_fun(*this, &CConfiguracion::sube_carpeta_pos));
-
-    CROW_ROUTE(app, "/configuracion/get_volcado_servicio").methods("GET"_method)(sigc::mem_fun(*this, &CConfiguracion::get_volcado_servicio));
-    CROW_ROUTE(app, "/configuracion/reiniciar_validadores").methods("POST"_method)(sigc::mem_fun(*this, &CConfiguracion::reinicia_validadores));
+std::string trim_copy(std::string s)
+{
+    while (!s.empty() && (s.back() == '\n' || s.back() == '\r' || s.back() == ' ' || s.back() == '\t'))
+        s.pop_back();
+    size_t start = 0;
+    while (start < s.size() && (s[start] == ' ' || s[start] == '\t'))
+        ++start;
+    return s.substr(start);
 }
 
-CConfiguracion::~CConfiguracion()
+std::string get_conf_val(const std::vector<std::shared_ptr<MConfiguracion>> &list, size_t idx)
 {
+    return (idx < list.size() && list[idx]) ? list[idx]->m_valor : "";
+}
+} // namespace
+
+CConfiguracion::CConfiguracion(IHttpServer &server)
+{
+    server.route(HttpMethod::POST, "/configuracion/actualiza_impresion",           [this](const HttpRequest &r) { return actualiza_impresion(r); });
+    server.route(HttpMethod::POST, "/configuracion/actualiza_informacion_empresa", [this](const HttpRequest &r) { return actualiza_informacion_empresa(r); });
+    server.route(HttpMethod::POST, "/configuracion/actualiza_operaciones",         [this](const HttpRequest &r) { return actualiza_operaciones(r); });
+
+    server.route(HttpMethod::GET,  "/configuracion/get_informacion_empresa",       [this](const HttpRequest &r) { return get_informacion_empresa(r); });
+    server.route(HttpMethod::GET,  "/configuracion/get_informacion_sistema",       [this](const HttpRequest &r) { return get_informacion_sistema(r); });
+    server.route(HttpMethod::GET,  "/configuracion/get_informacion_impresora",     [this](const HttpRequest &r) { return get_informacion_impresora(r); });
+    server.route(HttpMethod::GET,  "/configuracion/get_informacion_operaciones",   [this](const HttpRequest &r) { return get_informacion_operaciones(r); });
+
+    server.route(HttpMethod::GET,  "/configuracion/test_impresion",                [this](const HttpRequest &r) { return test_impresion(r); });
+    server.route(HttpMethod::GET,  "/configuracion/reiniciar",                     [this](const HttpRequest &r) { return reiniciar(r); });
+    server.route(HttpMethod::GET,  "/configuracion/apagar",                        [this](const HttpRequest &r) { return apagar(r); });
+    server.route(HttpMethod::GET,  "/configuracion/desactiva_carrousel",           [this](const HttpRequest &r) { return desactiva_carrousel(r); });
+
+    server.route(HttpMethod::POST, "/configuracion/custom_command",                [this](const HttpRequest &r) { return custom_command(r); });
+    server.route(HttpMethod::POST, "/configuracion/actualiza_pos",                 [this](const HttpRequest &r) { return actualiza_pos(r); });
+    server.route(HttpMethod::POST, "/configuracion/sube_imagen_pos",               [this](const HttpRequest &r) { return sube_imagen_pos(r); });
+    server.route(HttpMethod::POST, "/configuracion/sube_carpeta_pos",              [this](const HttpRequest &r) { return sube_carpeta_pos(r); });
+
+    server.route(HttpMethod::GET,  "/configuracion/get_volcado_servicio",          [this](const HttpRequest &r) { return get_volcado_servicio(r); });
+    server.route(HttpMethod::POST, "/configuracion/reiniciar_validadores",         [this](const HttpRequest &r) { return reinicia_validadores(r); });
 }
 
-crow::response CConfiguracion::reinicia_validadores(const crow::request &req)
+HttpResponse CConfiguracion::reinicia_validadores(const HttpRequest &req)
 {
-    auto bodyParams = crow::json::load(req.body);
-    auto rol = bodyParams["rol"].i();
+    Json body = Json::parse(req.body);
+    if (!body.is_object())
+        return HttpResponse::error(400, "JSON invalido");
 
-    Sesion::valida_autorizacion(req, (Global::User::Rol)rol);
+    const auto rol = static_cast<Global::User::Rol>(body.get_int("rol"));
+    Sesion::valida_autorizacion(req, rol);
+
     auto &hub = CashHub::instance();
-
     hub.inicia_for_all({});
     hub.reiniciar_for_all();
     hub.detiene_for_all();
 
-    return (crow::response(200));
+    return HttpResponse::ok();
 }
 
-crow::response CConfiguracion::get_volcado_servicio(const crow::request &req)
+HttpResponse CConfiguracion::get_volcado_servicio(const HttpRequest &)
 {
-    // std::string log_content = Global::System::exec("journalctl --user-unit=thunar.service -n 100 --no-pager");
-    std::string stdout_output, stderr_output;
-    int exit_status = 0;
-
-    try
-    {
-        Glib::spawn_command_line_sync(
-            "journalctl --user-unit=maxicajero.service -n 100 --no-pager",
-            &stdout_output,
-            &stderr_output,
-            &exit_status);
-
-        if (exit_status != 0)
-        {
-            throw std::runtime_error("Command failed: " + stderr_output);
-        }
-        return crow::response(stdout_output);
-    }
-    catch (const Glib::Error &error)
-    {
-        throw std::runtime_error("Glib spawn error: " + std::string(error.what()));
-    }
-
-    return crow::response();
+#ifndef ESP_PLATFORM
+    std::string log_out = Global::System::exec("journalctl --user-unit=maxicajero.service -n 100 --no-pager 2>&1");
+    return {200, std::move(log_out), "text/plain", {}};
+#else
+    return {200, "Volcado journalctl no disponible en ESP32", "text/plain", {}};
+#endif
 }
 
-crow::response CConfiguracion::actualiza_impresion(const crow::request &req)
+HttpResponse CConfiguracion::actualiza_impresion(const HttpRequest &req)
 {
     Sesion::valida_autorizacion(req, Global::User::Rol::Cambio_M);
     try
     {
+        Json body = Json::parse(req.body);
+        if (!body.is_object())
+            return HttpResponse::error(400, "JSON invalido");
+
         auto db = std::make_unique<Configuracion>();
+        const bool activa = body.get_bool("activa");
+        const bool vis[6] = {
+            body.get_bool("agradecimiento"),
+            body.get_bool("fecha"),
+            body.get_bool("direccion"),
+            body.get_bool("rfc"),
+            body.get_bool("vendedor"),
+            body.get_bool("contacto"),
+        };
 
-        auto bodyParams = crow::json::load(req.body);
+        Global::Widget::Impresora::impresion_activa = activa;
+        for (size_t i = 0; i < 6; ++i)
+            Global::Widget::Impresora::state_visualizacion[i] = vis[i];
 
-        db->update_conf(MConfiguracion::create(15, "Activa", std::to_string(bodyParams["activa"].b())));
+        db->update_conf(MConfiguracion::create(15, "Activa", activa ? "1" : "0"));
+        db->update_conf(MConfiguracion::create(16, "agradecimiento", vis[0] ? "1" : "0"));
+        db->update_conf(MConfiguracion::create(17, "fecha", vis[1] ? "1" : "0"));
+        db->update_conf(MConfiguracion::create(18, "direccion", vis[2] ? "1" : "0"));
+        db->update_conf(MConfiguracion::create(19, "rfc", vis[3] ? "1" : "0"));
+        db->update_conf(MConfiguracion::create(20, "vendedor", vis[4] ? "1" : "0"));
+        db->update_conf(MConfiguracion::create(21, "contacto", vis[5] ? "1" : "0"));
 
-        db->update_conf(MConfiguracion::create(16, "agradecimiento", std::to_string(bodyParams["agradecimiento"].b())));
-        db->update_conf(MConfiguracion::create(17, "fecha", std::to_string(bodyParams["fecha"].b())));
-        db->update_conf(MConfiguracion::create(18, "direccion", std::to_string(bodyParams["direccion"].b())));
-        db->update_conf(MConfiguracion::create(19, "rfc", std::to_string(bodyParams["rfc"].b())));
-        db->update_conf(MConfiguracion::create(20, "vendedor", std::to_string(bodyParams["vendedor"].b())));
-        db->update_conf(MConfiguracion::create(21, "contacto", std::to_string(bodyParams["contacto"].b())));
-
-        return crow::response();
+        return HttpResponse::ok();
     }
     catch (const std::exception &e)
     {
-        return crow::response(crow::CONFLICT, e.what());
+        return HttpResponse::error(409, e.what());
     }
 }
 
-crow::response CConfiguracion::actualiza_operaciones(const crow::request &req)
+HttpResponse CConfiguracion::actualiza_operaciones(const HttpRequest &req)
 {
     Sesion::valida_autorizacion(req, Global::User::Rol::Configuracion);
     try
     {
+        Json body = Json::parse(req.body);
+        if (!body.is_object())
+            return HttpResponse::error(400, "JSON invalido");
+
         auto db = std::make_unique<Configuracion>();
+        db->update_conf(MConfiguracion::create(22, "Redondea cambio", body.get_bool("redondea_cambio") ? "1" : "0"));
+        db->update_conf(MConfiguracion::create(23, "Terminar Operaciones", body.get_bool("terminar_operaciones") ? "1" : "0"));
+        db->update_conf(MConfiguracion::create(24, "Iniciar Proceso en", std::to_string(body.get_int("iniciar_proceso_en"))));
+        db->update_conf(MConfiguracion::create(25, "Permite diferir", body.get_bool("permite_diferir") ? "1" : "0"));
 
-        auto bodyParams = crow::json::load(req.body);
-
-        db->update_conf(MConfiguracion::create(22, "Redondea cambio", std::to_string(bodyParams["redondea_cambio"].b())));
-        db->update_conf(MConfiguracion::create(23, "Terminar Operaciones", std::to_string(bodyParams["terminar_operaciones"].b())));
-        db->update_conf(MConfiguracion::create(24, "Iniciar Proceso en", std::to_string(bodyParams["iniciar_proceso_en"].i())));
-        db->update_conf(MConfiguracion::create(25, "Permite diferir", std::to_string(bodyParams["permite_diferir"].b())));
-
-        return crow::response();
+        return HttpResponse::ok();
     }
     catch (const std::exception &e)
     {
-        return crow::response(crow::CONFLICT, e.what());
+        return HttpResponse::error(409, e.what());
     }
 }
 
-crow::response CConfiguracion::get_informacion_operaciones(const crow::request &req)
+HttpResponse CConfiguracion::get_informacion_operaciones(const HttpRequest &req)
 {
     Sesion::valida_autorizacion(req, Global::User::Rol::Configuracion);
     auto db = std::make_unique<Configuracion>();
     auto list = db->get_conf_data(22, 25);
 
-    crow::json::wvalue response_json;
-    response_json["redondea_cambio"] = list->get_item(0)->m_valor == "1";
-    response_json["terminar_operaciones"] = list->get_item(1)->m_valor == "1";
-    response_json["iniciar_proceso_en"] = std::stoi(list->get_item(2)->m_valor);
-    response_json["permite_diferir"] = list->get_item(3)->m_valor == "1";
+    int iniciar_en = 0;
+    try
+    {
+        iniciar_en = std::stoi(get_conf_val(list, 2));
+    }
+    catch (...)
+    {
+        iniciar_en = 0;
+    }
 
-    return crow::response(response_json);
+    Json res = Json::object();
+    res.set("redondea_cambio", get_conf_val(list, 0) == "1")
+       .set("terminar_operaciones", get_conf_val(list, 1) == "1")
+       .set("iniciar_proceso_en", iniciar_en)
+       .set("permite_diferir", get_conf_val(list, 3) == "1");
+
+    return HttpResponse::ok(res.dump());
 }
 
-crow::response CConfiguracion::actualiza_informacion_empresa(const crow::request &req)
+HttpResponse CConfiguracion::actualiza_informacion_empresa(const HttpRequest &req)
 {
     Sesion::valida_autorizacion(req, Global::User::Rol::Cambio_M);
     try
     {
-
-        auto bodyParams = crow::json::load(req.body);
+        Json body = Json::parse(req.body);
+        if (!body.is_object())
+            return HttpResponse::error(400, "JSON invalido");
 
         auto db = std::make_unique<Configuracion>();
+        const std::string valores[5] = {
+            body.get_string("razon_social"),
+            body.get_string("direccion"),
+            body.get_string("rfc"),
+            body.get_string("contacto"),
+            body.get_string("agradecimiento"),
+        };
 
-        const std::string a[5] =
-            {
-                bodyParams["razon_social"].s(),
-                bodyParams["direccion"].s(),
-                bodyParams["rfc"].s(),
-                bodyParams["contacto"].s(),
-                bodyParams["agradecimiento"].s()};
-
-        for (int i = 0; i < 5; i++)
-        {
-            db->update_conf(MConfiguracion::create(i + 10, "Datos Empresa", a[i]));
-        }
+        for (int i = 0; i < 5; ++i)
+            db->update_conf(MConfiguracion::create(i + 10, "Datos Empresa", valores[i]));
 
         Global::System::showNotify("Información", "Se actualizaron datos de la empresa.", "dialog-information");
-
-        return crow::response();
-        // }
+        return HttpResponse::ok();
     }
     catch (const std::exception &e)
     {
-        return crow::response(crow::CONFLICT, e.what());
+        return HttpResponse::error(409, e.what());
     }
 }
 
-crow::response CConfiguracion::get_informacion_empresa(const crow::request &req)
+HttpResponse CConfiguracion::get_informacion_empresa(const HttpRequest &)
 {
-    // Sesion::valida_autorizacion(req, Global::User::Rol::Mostrar_Reportes);
-
     auto db = std::make_unique<Configuracion>();
     auto list = db->get_conf_data(10, 14);
-    {
-        crow::json::wvalue response_json;
-        response_json["razon_social"] = list->get_item(0)->m_valor;
-        response_json["direccion"] = list->get_item(1)->m_valor;
-        response_json["rfc"] = list->get_item(2)->m_valor;
-        response_json["contacto"] = list->get_item(3)->m_valor;
-        response_json["agradecimiento"] = list->get_item(4)->m_valor;
-        return crow::response(response_json);
-    }
+
+    Json res = Json::object();
+    res.set("razon_social", get_conf_val(list, 0))
+       .set("direccion", get_conf_val(list, 1))
+       .set("rfc", get_conf_val(list, 2))
+       .set("contacto", get_conf_val(list, 3))
+       .set("agradecimiento", get_conf_val(list, 4));
+
+    return HttpResponse::ok(res.dump());
 }
 
-crow::response CConfiguracion::get_informacion_impresora(const crow::request &req)
+HttpResponse CConfiguracion::get_informacion_impresora(const HttpRequest &req)
 {
     Sesion::valida_autorizacion(req, Global::User::Rol::Cambio_M);
     auto db = std::make_unique<Configuracion>();
     auto list = db->get_conf_data(15, 21);
 
-    crow::json::wvalue response_json;
-    response_json["activa"] = list->get_item(0)->m_valor == "1";
+    Json res = Json::object();
+    res.set("activa", get_conf_val(list, 0) == "1")
+       .set("agradecimiento", get_conf_val(list, 1) == "1")
+       .set("fecha", get_conf_val(list, 2) == "1")
+       .set("direccion", get_conf_val(list, 3) == "1")
+       .set("rfc", get_conf_val(list, 4) == "1")
+       .set("vendedor", get_conf_val(list, 5) == "1")
+       .set("contacto", get_conf_val(list, 6) == "1");
 
-    response_json["agradecimiento"] = list->get_item(1)->m_valor == "1";
-    response_json["fecha"] = list->get_item(2)->m_valor == "1";
-    response_json["direccion"] = list->get_item(3)->m_valor == "1";
-    response_json["rfc"] = list->get_item(4)->m_valor == "1";
-    response_json["vendedor"] = list->get_item(5)->m_valor == "1";
-    response_json["contacto"] = list->get_item(6)->m_valor == "1";
-
-    return crow::response(response_json);
+    return HttpResponse::ok(res.dump());
 }
 
-crow::response CConfiguracion::test_impresion(const crow::request &req)
+HttpResponse CConfiguracion::test_impresion(const HttpRequest &req)
 {
     Sesion::valida_autorizacion(req, Global::User::Rol::Cambio_M);
-    {
-        Global::System::imprime_ticket(MLog::create(0, 0, "Test Impresion", "Concepto", "EFECTIVO", 100, 0, 100, "Completado", Glib::DateTime::create_now_local()));
-        Global::System::showNotify("Impresión", "Se imprimio hoja de prueba.", "dialog-information");
+    Global::System::imprime_ticket(MLog::create(
+        0, 0, "Test Impresion", "Concepto", "EFECTIVO",
+        100, 0, 100, "Completado", DateTime::now_local()));
+    Global::System::showNotify("Impresión", "Se imprimió hoja de prueba.", "dialog-information");
 
-        return crow::response(crow::status::OK);
-    }
+    return HttpResponse::ok();
 }
 
-crow::response CConfiguracion::reiniciar(const crow::request &req)
+HttpResponse CConfiguracion::reiniciar(const HttpRequest &req)
 {
     Sesion::valida_autorizacion(req, Global::User::Rol::Apagar_Equipo);
-    {
-        Global::System::exec("shutdown -r +1 &");
-        Global::System::showNotify("Sistema", "Se reiniciara el sistema en un minuto.\nTeminando procesos pendientes...\n"
-                                              "Servicio de api rest esta desactivado y no recibira mas solicitudes.",
-                                   "dialog-information");
-        return crow::response(crow::status::OK);
-    }
+#ifndef ESP_PLATFORM
+    Global::System::exec("shutdown -r +1 &");
+#endif
+    Global::System::showNotify(
+        "Sistema",
+        "Se reiniciará el sistema en un minuto.",
+        "dialog-information");
+    return HttpResponse::ok();
 }
 
-crow::response CConfiguracion::apagar(const crow::request &req)
+HttpResponse CConfiguracion::apagar(const HttpRequest &req)
 {
     Sesion::valida_autorizacion(req, Global::User::Rol::Apagar_Equipo);
+#ifndef ESP_PLATFORM
+    Global::System::exec("shutdown +1 &");
+#endif
+    Global::System::showNotify(
+        "Sistema",
+        "Se apagará el sistema en un minuto.",
+        "dialog-information");
+    return HttpResponse::ok();
+}
+
+HttpResponse CConfiguracion::get_informacion_sistema(const HttpRequest &req)
+{
+    Sesion::valida_autorizacion(req, Global::User::Rol::Configuracion);
+
+    Json res = Json::object();
+#ifndef ESP_PLATFORM
+    const std::string parent = "cat /sys/devices/virtual/dmi/id/";
+    const std::string vendor = trim_copy(Global::System::exec((parent + "board_vendor 2>/dev/null").c_str()));
+    const std::string product = trim_copy(Global::System::exec((parent + "product_name 2>/dev/null").c_str()));
+    const std::string model = vendor.empty()
+                                  ? trim_copy(Global::System::exec("cat /proc/device-tree/model 2>/dev/null"))
+                                  : trim_copy(vendor + " " + product);
+
+    res.set("hostname", trim_copy(Global::System::exec("cat /etc/hostname 2>/dev/null")))
+       .set("model", model)
+       .set("processor", trim_copy(Global::System::exec("lscpu | grep -E 'Nombre del modelo|Model name' | awk -F': ' '{print $2}'")))
+       .set("ram", trim_copy(Global::System::exec("grep MemTotal /proc/meminfo | awk '{printf \"%.2f GB\", $2/1024/1024}'")))
+       .set("memory", trim_copy(Global::System::exec("lsblk -o SIZE -b | head -2 | tail -1 | awk '{printf \"%.1f GB\", $1/1024/1024/1024}'")));
+#else
+    res.set("hostname", "maxicajero-esp32p4")
+       .set("model", "ESP32-P4")
+       .set("processor", "RISC-V Dual Core")
+       .set("ram", "PSRAM")
+       .set("memory", "SD Card");
+#endif
+    return HttpResponse::ok(res.dump());
+}
+
+HttpResponse CConfiguracion::desactiva_carrousel(const HttpRequest &req)
+{
+    Sesion::valida_autorizacion(req, Global::User::Rol::Configuracion);
+    adw::UiDispatcher::post([]()
     {
-        Global::System::exec("shutdown +1 &");
-        Global::System::showNotify("Sistema", "Se apagara el sistema en un minuto.\n"
-                                              "Servicio de api rest esta desactivado y no recibira mas solicitudes.",
-                                   "dialog-information");
-        return crow::response(crow::status::OK);
+        if (Global::Widget::v_main_stack)
+            Global::Widget::v_main_stack->set_visible_child("0");
+    });
+    return HttpResponse::ok();
+}
+
+HttpResponse CConfiguracion::sube_carpeta_pos(const HttpRequest &req)
+{
+    Sesion::valida_autorizacion(req, Global::User::Rol::Configuracion);
+
+    auto file = req.multipart_file("file");
+    if (!file.valid())
+        return HttpResponse::error(400, "No se recibio el archivo multipart 'file'");
+
+    const std::string safe_name = std::filesystem::path(file.filename).filename().string();
+    std::error_code ec;
+    std::filesystem::create_directories(Maxi::Paths::kCarrouselDir, ec);
+
+    const std::string temp_zip = std::string("/tmp/") + safe_name;
+    {
+        std::ofstream out(temp_zip, std::ios::binary);
+        if (!out)
+            return HttpResponse::error(500, "No se pudo escribir el archivo temporal");
+        out.write(file.data.data(), static_cast<std::streamsize>(file.data.size()));
     }
+
+#ifndef ESP_PLATFORM
+    const std::string cmd = "unzip -o \"" + temp_zip + "\" -d \"" + std::string(Maxi::Paths::kCarrouselDir) + "\"";
+    (void)std::system(cmd.c_str());
+    std::filesystem::remove(temp_zip, ec);
+#endif
+
+    adw::UiDispatcher::post([]()
+    {
+        if (Global::Widget::v_carrousel)
+            Global::Widget::v_carrousel->init();
+    });
+
+    Json res = Json::object();
+    res.set("message", "Archivo recibido: " + safe_name);
+    return HttpResponse::ok(res.dump());
 }
 
-crow::response CConfiguracion::get_informacion_sistema(const crow::request &req)
+HttpResponse CConfiguracion::sube_imagen_pos(const HttpRequest &req)
 {
     Sesion::valida_autorizacion(req, Global::User::Rol::Configuracion);
 
-    const std::string &parent{"cat /sys/devices/virtual/dmi/id/"};
-    const std::string &a{parent + "board_vendor"};
-    const std::string &b{parent + "product_name"};
+    auto file = req.multipart_file("file");
+    if (!file.valid())
+        return HttpResponse::error(400, "No se recibio el archivo multipart 'file'");
 
-    crow::json::wvalue response_json;
+    const std::string safe_name = std::filesystem::path(file.filename).filename().string();
+    std::error_code ec;
+    std::filesystem::create_directories(Maxi::Paths::kLogosDir, ec);
 
-    response_json["hostname"] = Global::System::exec("cat /etc/hostname");
-    response_json["model"] = Global::System::exec(a.c_str()).empty() ? Global::System::exec("cat /proc/device-tree/model") : Global::System::exec(a.c_str()) + " " + Global::System::exec(b.c_str());
-    response_json["processor"] = Global::System::exec("lscpu | grep -E 'Nombre del modelo|Model name' | awk -F': ' '{print $2}'");
-    response_json["ram"] = Global::System::exec("grep MemTotal /proc/meminfo | awk '{print $2/1024/1024 \" GB\"}' ");
-    response_json["memory"] = Global::System::exec("lsblk -o SIZE -b | head -2 | tail -1 | awk '{print $1/1024/1024/1024 \" GB\"}'");
+    const std::filesystem::path dest = std::filesystem::path(Maxi::Paths::kLogosDir) / safe_name;
+    std::ofstream out(dest, std::ios::binary);
+    if (!out)
+        return HttpResponse::error(500, "No se pudo guardar la imagen");
 
-    // auto json_bill{} // // Device::dv_bill.get_status_coneccion();
-    // auto json_coin{} // // Device::dv_coin.get_status_coneccion();
-
-    // response_json["bill"] = json_bill;
-    // response_json["coin"] = json_coin;
-
-    return crow::response(response_json);
-}
-
-crow::response CConfiguracion::desactiva_carrousel(const crow::request &req)
-{
-    Sesion::valida_autorizacion(req, Global::User::Rol::Configuracion);
-    Global::Widget::v_main_stack->set_visible_child("0");
-
-    return crow::response();
-}
-
-crow::response CConfiguracion::sube_carpeta_pos(const crow::request &req)
-{
-    Sesion::valida_autorizacion(req, Global::User::Rol::Configuracion);
-    crow::multipart::message msg(req);
-
-    auto file_part = msg.get_part_by_name("file");
-    std::string filename;
-
-    auto content_disp = file_part.get_header_object("Content-Disposition");
-    if (auto param = file_part.get_header_object("Content-Disposition").params; param.size() > 0)
-        filename = param.at("filename");
-    else
-        filename = "archivo_sin_nombre";
-
-    auto path = Glib::get_user_special_dir(Glib::UserDirectory::PICTURES);
-    std::ofstream out(filename, std::ios::binary);
-    out.write(file_part.body.data(), file_part.body.size());
+    out.write(file.data.data(), static_cast<std::streamsize>(file.data.size()));
     out.close();
 
-    std::string command = "unzip -o " + filename + " -d " + path + "/carrousel/";
-    auto resultado = std::system(command.c_str());
-    // limpiar_archivos(filename, path);
-
-    return crow::response(200, "Archivo recibido: " + filename);
+    Json res = Json::object();
+    res.set("message", "Imagen recibida: " + safe_name)
+       .set("path", dest.string());
+    return HttpResponse::ok(res.dump());
 }
 
-crow::response CConfiguracion::sube_imagen_pos(const crow::request &req)
+HttpResponse CConfiguracion::actualiza_pos(const HttpRequest &req)
 {
     Sesion::valida_autorizacion(req, Global::User::Rol::Configuracion);
-    crow::multipart::message msg(req);
 
-    auto file_part = msg.get_part_by_name("file");
-    std::string filename;
+#ifdef ESP_PLATFORM
+    return HttpResponse::error(501, "Actualizacion por ZIP no soportada en ESP32 (usar OTA)");
+#else
+    auto file = req.multipart_file("file");
+    if (!file.valid())
+        return HttpResponse::error(400, "No se recibio el archivo multipart 'file'");
 
-    auto content_disp = file_part.get_header_object("Content-Disposition");
-    if (auto param = file_part.get_header_object("Content-Disposition").params; param.size() > 0)
-        filename = param.at("filename");
-    else
-        filename = "archivo_sin_nombre";
+    const std::string safe_name = std::filesystem::path(file.filename).filename().string();
+    {
+        std::ofstream out(safe_name, std::ios::binary);
+        if (!out)
+            return HttpResponse::error(500, "No se pudo escribir el paquete de actualizacion");
+        out.write(file.data.data(), static_cast<std::streamsize>(file.data.size()));
+    }
 
-    auto path = Glib::get_user_special_dir(Glib::UserDirectory::PICTURES);
-    std::ofstream out(path + "/" + filename, std::ios::binary);
-    out.write(file_part.body.data(), file_part.body.size());
-    out.close();
+    const std::string stem = std::filesystem::path(safe_name).stem().string();
+    descomprime_zip(safe_name);
 
-    return crow::response(200, "Imagen recibido: " + filename);
-}
-
-crow::response CConfiguracion::actualiza_pos(const crow::request &req)
-{
-    Sesion::valida_autorizacion(req, Global::User::Rol::Configuracion);
-    crow::multipart::message msg(req);
-
-    auto file_part = msg.get_part_by_name("file");
-    std::string filename;
-
-    auto content_disp = file_part.get_header_object("Content-Disposition");
-    if (auto param = file_part.get_header_object("Content-Disposition").params; param.size() > 0)
-        filename = param.at("filename");
-    else
-        filename = "archivo_sin_nombre";
-
-    // Guardar el archivo en disco
-    std::ofstream out(filename, std::ios::binary);
-    out.write(file_part.body.data(), file_part.body.size());
-    out.close();
-
-    // quitar .zip
-    std::string path = filename.substr(0, filename.find_last_of('.')).c_str();
-
-    descomprime_zip(filename);
-    int result = std::system(("sh ./" + path + "/update/install.sh").c_str());
-    if (result == -1)
+    const int result = std::system(("sh ./" + stem + "/update/install.sh").c_str());
+    if (result != 0)
     {
         Global::System::showNotify("Sistema", "Error al ejecutar el script de instalación.", "dialog-error");
-        throw std::runtime_error("Error al ejecutar el script de instalación.");
+        return HttpResponse::error(500, "Error al ejecutar el script de instalacion");
     }
-    limpiar_archivos(filename, path);
 
-    Global::System::showNotify("Sistema", "Actualizando Sistema no apague el sistema.", "dialog-information");
+    limpiar_archivos(safe_name, stem);
+    Global::System::showNotify("Sistema", "Actualizando sistema, no apague el equipo.", "dialog-information");
 
-    return crow::response(200, "Archivo recibido: " + filename);
+    Json res = Json::object();
+    res.set("message", "Archivo recibido: " + safe_name);
+    return HttpResponse::ok(res.dump());
+#endif
 }
 
-crow::response CConfiguracion::custom_command(const crow::request &req)
+HttpResponse CConfiguracion::custom_command(const HttpRequest &req)
 {
-    auto bodyParams = crow::json::load(req.body);
-    auto rol = bodyParams["rol"].i();
+    Json body = Json::parse(req.body);
+    if (!body.is_object())
+        return HttpResponse::error(400, "JSON invalido");
 
-    Sesion::valida_autorizacion(req, (Global::User::Rol)rol);
+    const auto rol = static_cast<Global::User::Rol>(body.get_int("rol"));
+    Sesion::valida_autorizacion(req, rol);
 
-    crow::json::wvalue response_json;
-
-    crow::json::rvalue json_bill, json_coin;
-    if (bodyParams.has("bill"))
-    {
-        auto bill_command = bodyParams["bill"]["command"].s();
-        auto bill_args = bodyParams["bill"]["args"].s();
-        // Device::dv_bill.inicia_dispositivo_v6();
-        // json_bill = crow::json::load(// Device::dv_bill.command_post(bill_command, bill_args, true).second);
-    }
-
-    if (bodyParams.has("coin"))
-    {
-        auto coin_command = bodyParams["coin"]["command"].s();
-        auto coin_args = bodyParams["coin"]["args"].s();
-        // Device::dv_coin.inicia_dispositivo_v6();
-        // json_coin = crow::json::load(// Device::dv_coin.command_post(coin_command, coin_args, true).second);
-    }
-
-    if (not json_bill.error())
-        response_json["bill"] = json_bill;
-
-    if (not json_coin.error())
-        response_json["coin"] = json_coin;
-
-    return crow::response(response_json);
+    Json response_json = Json::object();
+    return HttpResponse::ok(response_json.dump());
 }
 
 void CConfiguracion::descomprime_zip(const std::string &filename)
 {
-    std::string command = "unzip -o " + filename + " -d .";
-    auto resultado = std::system(command.c_str());
-
-    if (resultado == -1)
+#ifndef ESP_PLATFORM
+    const std::string command = "unzip -o \"" + filename + "\" -d .";
+    if (std::system(command.c_str()) != 0)
     {
         Global::System::showNotify("Sistema", "Error al descomprimir el archivo.", "dialog-error");
         throw std::runtime_error("Error al descomprimir el archivo.");
     }
-
-    Global::System::showNotify("Sistema", "Se descomprimio el archivo.", "dialog-information");
+    Global::System::showNotify("Sistema", "Se descomprimió el archivo.", "dialog-information");
+#else
+    (void)filename;
+#endif
 }
 
 void CConfiguracion::limpiar_archivos(const std::string &filename, const std::string &path)
 {
-    std::string command2 = "rm -f " + filename + "; rm -r " + path;
-    int resultado = std::system(command2.c_str());
-    if (resultado == -1)
-    {
-        Global::System::showNotify("Sistema", "Error al eliminar el archivo comprimido.", "dialog-error");
-        throw std::runtime_error("Error al eliminar el archivo comprimido.");
-    }
-    Global::System::showNotify("Sistema", "Se elimino el archivo comprimido.", "dialog-information");
+    std::error_code ec;
+    std::filesystem::remove(filename, ec);
+    if (!path.empty())
+        std::filesystem::remove_all(path, ec);
+    Global::System::showNotify("Sistema", "Se eliminó el archivo comprimido.", "dialog-information");
 }
