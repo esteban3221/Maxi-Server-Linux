@@ -1,6 +1,9 @@
 name: Build Nativo Manjaro ARM
 
 on:
+  push:
+    tags:
+      - 'v*'
   workflow_dispatch:
     inputs:
       suffix:
@@ -8,10 +11,6 @@ on:
         required: false
         default: ''
         type: string
-  # Descomenta las siguientes líneas si también quieres compilar al hacer merge a main:
-  # push:
-  #   branches:
-  #     - main
 
 jobs:
   build-native-arm:
@@ -30,17 +29,21 @@ jobs:
       - name: Generate version and tag
         id: version
         run: |
-          VER=$(sed -n 's/.*project(.*VERSION \([0-9.]*\).*/\1/p' CMakeLists.txt | head -n1)
-          VER="${VER:-3.0.0}"
-          BUILD=$(git rev-list --count HEAD)
-
-          RAW_SUFFIX=$(echo "${{ inputs.suffix }}" | xargs)
-          RAW_SUFFIX="${RAW_SUFFIX#-}"
-
-          if [ -n "$RAW_SUFFIX" ]; then
-            TAG="v${VER}+${BUILD}-${RAW_SUFFIX}"
+          if [ "${{ github.event_name }}" = "push" ] && [ "${{ github.ref_type }}" = "tag" ]; then
+            TAG="${{ github.ref_name }}"
           else
-            TAG="v${VER}+${BUILD}"
+            VER=$(sed -n 's/.*project(.*VERSION \([0-9.]*\).*/\1/p' CMakeLists.txt | head -n1)
+            VER="${VER:-3.0.0}"
+            BUILD=$(git rev-list --count HEAD)
+
+            RAW_SUFFIX=$(echo "${{ inputs.suffix }}" | xargs)
+            RAW_SUFFIX="${RAW_SUFFIX#-}"
+
+            if [ -n "$RAW_SUFFIX" ]; then
+              TAG="v${VER}+${BUILD}-${RAW_SUFFIX}"
+            else
+              TAG="v${VER}+${BUILD}"
+            fi
           fi
 
           if [[ "$TAG" =~ -(alpha|beta|rc|pre|dev|test) ]]; then
@@ -50,7 +53,7 @@ jobs:
           fi
 
           echo "tag=$TAG" >> $GITHUB_OUTPUT
-          echo "🏷️ Tag generado automáticamente: $TAG"
+          echo "🏷️ Tag a publicar: $TAG"
 
       - name: Build project natively
         env:
