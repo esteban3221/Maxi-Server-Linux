@@ -1,9 +1,17 @@
 name: Build Nativo Manjaro ARM
 
 on:
-  push:
-    tags:
-      - 'v*'
+  workflow_dispatch:
+    inputs:
+      suffix:
+        description: 'Sufijo de prerelease (ej. rc2, beta) — dejar vacío para release estable'
+        required: false
+        default: ''
+        type: string
+  # Descomenta las siguientes líneas si también quieres compilar al hacer merge a main:
+  # push:
+  #   branches:
+  #     - main
 
 jobs:
   build-native-arm:
@@ -19,35 +27,59 @@ jobs:
           submodules: recursive
           fetch-depth: 0
 
-      - name: Build project natively
+      - name: Generate version and tag
+        id: version
         run: |
-          mkdir -p build
-          cd build
-          cmake -DCMAKE_BUILD_TYPE=Release ..
-          make -j$(nproc)
+          VER=$(sed -n 's/.*project(.*VERSION \([0-9.]*\).*/\1/p' CMakeLists.txt | head -n1)
+          VER="${VER:-3.0.0}"
+          BUILD=$(git rev-list --count HEAD)
+
+          RAW_SUFFIX=$(echo "${{ inputs.suffix }}" | xargs)
+          RAW_SUFFIX="${RAW_SUFFIX#-}"
+
+          if [ -n "$RAW_SUFFIX" ]; then
+            TAG="v${VER}+${BUILD}-${RAW_SUFFIX}"
+          else
+            TAG="v${VER}+${BUILD}"
+          fi
+
+          if [[ "$TAG" =~ -(alpha|beta|rc|pre|dev|test) ]]; then
+            echo "is_prerelease=true" >> $GITHUB_OUTPUT
+          else
+            echo "is_prerelease=false" >> $GITHUB_OUTPUT
+          fi
+
+          echo "tag=$TAG" >> $GITHUB_OUTPUT
+          echo "🏷️ Tag generado automáticamente: $TAG"
+
+      - name: Build project natively
+        env:
+          CARGO_BUILD_JOBS: 2
+        run: |
+          GENERATOR=""
+          if command -v ninja >/dev/null 2>&1; then
+            GENERATOR="-G Ninja"
+          fi
+
+          cmake -B build $GENERATOR \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DBUILD_TESTS=OFF \
+            -DFETCHCONTENT_BASE_DIR=/var/tmp/cmake-deps
+
+          cmake --build build --parallel $(nproc)
 
       - name: Prepare binary
         run: |
           mv build/Maxicajero-Server-aarch64 ./Maxicajero-Server-aarch64
-      
-      - name: Detect prerelease
-        id: detect
-        run: |
-          TAG="${GITHUB_REF_NAME}"
-          if [[ "$TAG" =~ -(alpha|beta|rc|pre|dev|test) ]]; then
-            echo "is_prerelease=true" >> $GITHUB_OUTPUT
-            echo "✅ Detectado prerelease: $TAG"
-          else
-            echo "is_prerelease=false" >> $GITHUB_OUTPUT
-            echo "✅ Release estable: $TAG"
-          fi
 
-      - name: Create Release and Upload Asset
+      - name: Create Tag, Release and Upload Asset
         uses: softprops/action-gh-release@v1
         with:
+          tag_name: ${{ steps.version.outputs.tag }}
+          name: ${{ steps.version.outputs.tag }}
           files: Maxicajero-Server-aarch64
           generate_release_notes: true
           draft: false
-          prerelease: ${{ steps.detect.outputs.is_prerelease }}
+          prerelease: ${{ steps.version.outputs.is_prerelease }}
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

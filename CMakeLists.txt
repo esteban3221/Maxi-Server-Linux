@@ -11,7 +11,12 @@ else()
 endif()
 
 if(NOT IS_ESP_IDF)
-    set(CMAKE_CXX_FLAGS_RELEASE "-O3 -fPIC -march=native -flto=auto -fno-semantic-interposition")
+    if(CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64|arm")
+        # Limita LTO a 2 hilos en Raspberry Pi para evitar saturación de RAM/swap
+        set(CMAKE_CXX_FLAGS_RELEASE "-O3 -fPIC -march=native -flto=2 -fno-semantic-interposition")
+    else()
+        set(CMAKE_CXX_FLAGS_RELEASE "-O3 -fPIC -march=native -flto=auto -fno-semantic-interposition")
+    endif()
 endif()
 
 string(TOLOWER "${CMAKE_SYSTEM_PROCESSOR}" ARCH_NAME)
@@ -40,6 +45,8 @@ configure_file(
 
 find_program(CCACHE_FOUND ccache)
 if(CCACHE_FOUND)
+    set(CMAKE_C_COMPILER_LAUNCHER "${CCACHE_FOUND}")
+    set(CMAKE_CXX_COMPILER_LAUNCHER "${CCACHE_FOUND}")
     set_property(GLOBAL PROPERTY RULE_LAUNCH_COMPILE ccache)
     set_property(GLOBAL PROPERTY RULE_LAUNCH_LINK ccache)
     message(STATUS "Usando ccache para acelerar compilaciones")
@@ -52,6 +59,8 @@ if(ENABLE_PRETTY_JSON)
     add_compile_definitions(MODO_DEBUG_JSON)
 endif()
 
+option(BUILD_TESTS "Compilar pruebas unitarias" ON)
+
 include(FetchContent)
 
 # ================= DEPENDENCIAS DESKTOP (LINUX + LVGL/SDL2) =================
@@ -63,7 +72,10 @@ if(NOT IS_ESP_IDF)
     pkg_check_modules(UDEV REQUIRED IMPORTED_TARGET libudev)
     pkg_check_modules(CJSON REQUIRED IMPORTED_TARGET libcjson)
     find_package(SQLite3 REQUIRED)
-    find_package(GTest REQUIRED)
+
+    if(BUILD_TESTS)
+        find_package(GTest REQUIRED)
+    endif()
 
     # LVGL 9.6: lee lv_conf.h en configure y resuelve/enlaza SDL2 automáticamente
     set(LV_BUILD_CONF_PATH "${CMAKE_CURRENT_SOURCE_DIR}/include/ui/lv_conf.h" CACHE PATH "" FORCE)
@@ -218,7 +230,7 @@ target_include_directories(${EXECUTABLE_NAME} PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/lib/essp_driver/generated
 )
 
-if(NOT IS_ESP_IDF)
+if(NOT IS_ESP_IDF AND BUILD_TESTS)
     enable_testing()
     add_subdirectory(test)
 endif()
