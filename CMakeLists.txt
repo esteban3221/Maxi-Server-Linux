@@ -16,7 +16,10 @@ if(NOT IS_ESP_IDF)
         set(CMAKE_EXE_LINKER_FLAGS_RELEASE "${CMAKE_EXE_LINKER_FLAGS_RELEASE} -fuse-ld=mold")
         message(STATUS "Usando enlazador rápido: mold (${MOLD_FOUND})")
     endif()
-    set(CMAKE_CXX_FLAGS_RELEASE "-O3 -pipe -fPIC -march=native -flto=4 -fno-semantic-interposition")
+    # -fno-ipa-icf evita el segfault de GCC 12.1 en ipa_icf::sem_variable::equals con LTO en ARM
+    set(CMAKE_C_FLAGS_RELEASE "-O3 -pipe -fPIC -march=native -flto=4 -fno-ipa-icf")
+    set(CMAKE_CXX_FLAGS_RELEASE "-O3 -pipe -fPIC -march=native -flto=4 -fno-ipa-icf -fno-semantic-interposition")
+    set(CMAKE_EXE_LINKER_FLAGS_RELEASE "${CMAKE_EXE_LINKER_FLAGS_RELEASE} -flto=4 -fno-ipa-icf")
 endif()
 
 string(TOLOWER "${CMAKE_SYSTEM_PROCESSOR}" ARCH_NAME)
