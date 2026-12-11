@@ -57,23 +57,25 @@ jobs:
 
       - name: Build project natively
         env:
-          CARGO_BUILD_JOBS: 2
+          CARGO_BUILD_JOBS: 4
+          CCACHE_SLOPPINESS: pch_defines,time_macros,include_file_mtime,include_file_ctime
         run: |
-          GENERATOR=""
-          if command -v ninja >/dev/null 2>&1; then
-            GENERATOR="-G Ninja"
-          fi
-
-          cmake -B build $GENERATOR \
+          rm -rf /dev/shm/maxi-build
+          cmake -B /dev/shm/maxi-build -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
             -DBUILD_TESTS=OFF \
             -DFETCHCONTENT_BASE_DIR=/var/tmp/cmake-deps
 
-          cmake --build build --parallel $(nproc)
+          cmake --build /dev/shm/maxi-build --parallel 4
 
       - name: Prepare binary
         run: |
-          mv build/Maxicajero-Server-aarch64 ./Maxicajero-Server-aarch64
+          mv /dev/shm/maxi-build/Maxicajero-Server-aarch64 ./Maxicajero-Server-aarch64
+
+      - name: Cleanup RAM build dir
+        if: always()
+        run: |
+          rm -rf /dev/shm/maxi-build
 
       - name: Create Tag, Release and Upload Asset
         uses: softprops/action-gh-release@v1

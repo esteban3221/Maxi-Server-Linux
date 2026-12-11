@@ -11,12 +11,11 @@ else()
 endif()
 
 if(NOT IS_ESP_IDF)
-    if(CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64|arm")
-        # Limita LTO a 2 hilos en Raspberry Pi para evitar saturación de RAM/swap
-        set(CMAKE_CXX_FLAGS_RELEASE "-O3 -fPIC -march=native -flto=2 -fno-semantic-interposition")
-    else()
-        set(CMAKE_CXX_FLAGS_RELEASE "-O3 -fPIC -march=native -flto=auto -fno-semantic-interposition")
+    find_program(MOLD_FOUND mold)
+    if(MOLD_FOUND)
+        set(CMAKE_EXE_LINKER_FLAGS_RELEASE "-fuse-ld=mold")
     endif()
+    set(CMAKE_CXX_FLAGS_RELEASE "-O3 -pipe -fPIC -march=native -flto=4 -fno-semantic-interposition")
 endif()
 
 string(TOLOWER "${CMAKE_SYSTEM_PROCESSOR}" ARCH_NAME)
@@ -183,6 +182,20 @@ set(SOURCES
 add_subdirectory(lib/Sqlit3-cpp-lib/)
 
 add_executable(${EXECUTABLE_NAME} ${SOURCES})
+
+if(NOT IS_ESP_IDF)
+    target_precompile_headers(${EXECUTABLE_NAME} PRIVATE
+        $<$<COMPILE_LANGUAGE:CXX>:
+            <crow.h>
+            <lvgl.h>
+            <vector>
+            <string>
+            <memory>
+            <unordered_map>
+            <functional>
+        >
+    )
+endif()
 
 target_compile_definitions(${EXECUTABLE_NAME} PRIVATE
     LV_LVGL_H_INCLUDE_SIMPLE
