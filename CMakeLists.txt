@@ -13,7 +13,8 @@ endif()
 if(NOT IS_ESP_IDF)
     find_program(MOLD_FOUND mold)
     if(MOLD_FOUND)
-        set(CMAKE_EXE_LINKER_FLAGS_RELEASE "-fuse-ld=mold")
+        set(CMAKE_EXE_LINKER_FLAGS_RELEASE "${CMAKE_EXE_LINKER_FLAGS_RELEASE} -fuse-ld=mold")
+        message(STATUS "Usando enlazador rápido: mold (${MOLD_FOUND})")
     endif()
     set(CMAKE_CXX_FLAGS_RELEASE "-O3 -pipe -fPIC -march=native -flto=4 -fno-semantic-interposition")
 endif()
@@ -46,8 +47,6 @@ find_program(CCACHE_FOUND ccache)
 if(CCACHE_FOUND)
     set(CMAKE_C_COMPILER_LAUNCHER "${CCACHE_FOUND}")
     set(CMAKE_CXX_COMPILER_LAUNCHER "${CCACHE_FOUND}")
-    set_property(GLOBAL PROPERTY RULE_LAUNCH_COMPILE ccache)
-    set_property(GLOBAL PROPERTY RULE_LAUNCH_LINK ccache)
     message(STATUS "Usando ccache para acelerar compilaciones")
 endif()
 
@@ -79,8 +78,8 @@ if(NOT IS_ESP_IDF)
     # LVGL 9.6: lee lv_conf.h en configure y resuelve/enlaza SDL2 automáticamente
     set(LV_BUILD_CONF_PATH "${CMAKE_CURRENT_SOURCE_DIR}/include/ui/lv_conf.h" CACHE PATH "" FORCE)
     set(LV_BUILD_SET_CONFIG_OPTS ON CACHE BOOL "" FORCE)
-    set(CONFIG_LV_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
-    set(CONFIG_LV_BUILD_DEMOS OFF CACHE BOOL "" FORCE)
+    set(LV_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+    set(LV_BUILD_DEMOS OFF CACHE BOOL "" FORCE)
 
     FetchContent_Declare(
         lvgl
@@ -184,16 +183,15 @@ add_subdirectory(lib/Sqlit3-cpp-lib/)
 add_executable(${EXECUTABLE_NAME} ${SOURCES})
 
 if(NOT IS_ESP_IDF)
+    set_source_files_properties(${UI_FONT_SOURCES} PROPERTIES SKIP_PRECOMPILE_HEADERS ON)
     target_precompile_headers(${EXECUTABLE_NAME} PRIVATE
-        $<$<COMPILE_LANGUAGE:CXX>:
-            <crow.h>
-            <lvgl.h>
-            <vector>
-            <string>
-            <memory>
-            <unordered_map>
-            <functional>
-        >
+        <crow.h>
+        <lvgl.h>
+        <vector>
+        <string>
+        <memory>
+        <unordered_map>
+        <functional>
     )
 endif()
 
