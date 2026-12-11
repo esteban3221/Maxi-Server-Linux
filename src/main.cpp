@@ -63,7 +63,7 @@ int main(int argc, char *argv[])
     lv_init();
 
     // Ventana SDL2 en Linux (800x480 o 1024x600 según tu pantalla destino)
-    lv_display_t *disp = lv_sdl_window_create(1024, 600);
+    lv_display_t *disp = lv_sdl_window_create(800, 480);
     lv_display_add_event_cb(disp, [](lv_event_t *)
                             { g_running.store(false); }, LV_EVENT_DELETE, nullptr);
     lv_sdl_window_set_title(disp, "Maxicajero Server");
