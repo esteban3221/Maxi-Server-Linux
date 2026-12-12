@@ -12,6 +12,10 @@ on:
         default: ''
         type: string
 
+concurrency:
+  group: build-arm-rpi
+  cancel-in-progress: true
+
 jobs:
   build-native-arm:
     runs-on: self-hosted
@@ -60,22 +64,21 @@ jobs:
           CARGO_BUILD_JOBS: 4
           CCACHE_SLOPPINESS: pch_defines,time_macros,include_file_mtime,include_file_ctime
         run: |
-          rm -rf /dev/shm/maxi-build
-          cmake -B /dev/shm/maxi-build -G Ninja \
+          BUILD_DIR="/dev/shm/maxi-build-${{ github.run_id }}"
+          rm -rf "$BUILD_DIR"
+
+          cmake -B "$BUILD_DIR" -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
             -DBUILD_TESTS=OFF \
+            -DLV_BUILD_EXAMPLES=OFF \
+            -DLV_BUILD_DEMOS=OFF \
             -DFETCHCONTENT_BASE_DIR=/var/tmp/cmake-deps
 
-          cmake --build /dev/shm/maxi-build --parallel 4
+          cmake --build "$BUILD_DIR" --parallel 4
 
       - name: Prepare binary
         run: |
-          mv /dev/shm/maxi-build/Maxicajero-Server-aarch64 ./Maxicajero-Server-aarch64
-
-      - name: Cleanup RAM build dir
-        if: always()
-        run: |
-          rm -rf /dev/shm/maxi-build
+          mv "/dev/shm/maxi-build-${{ github.run_id }}/Maxicajero-Server-aarch64" ./Maxicajero-Server-aarch64
 
       - name: Create Tag, Release and Upload Asset
         uses: softprops/action-gh-release@v1
@@ -88,3 +91,8 @@ jobs:
           prerelease: ${{ steps.version.outputs.is_prerelease }}
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Cleanup RAM build dir
+        if: always()
+        run: |
+          rm -rf "/dev/shm/maxi-build-${{ github.run_id }}"
