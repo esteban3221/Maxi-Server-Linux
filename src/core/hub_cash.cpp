@@ -7,7 +7,7 @@
 
 namespace
 {
-constexpr size_t NO_TX = std::numeric_limits<size_t>::max();
+    constexpr size_t NO_TX = std::numeric_limits<size_t>::max();
 }
 
 #ifdef ESP_PLATFORM
@@ -90,6 +90,12 @@ bool CashHub::intentar_registrar(const std::string &puerto, int ssp)
 
         v->signal_event_received.connect([this, raw_v](const ffi::CashEvent &ev)
         {
+            if (ev.kind == ffi::EventKind::Credit && ev.value_pesos > 0)
+            {
+                std::lock_guard<std::mutex> lock(m_entradas_mutex);
+                m_entradas_sesion[static_cast<uint32_t>(ev.value_pesos)]++;
+            }
+
             bool enviar_a_cashbox = false;
 
             if (ev.kind == ffi::EventKind::Credit && ev.device_type == ffi::DeviceType::Bill)
@@ -121,9 +127,7 @@ bool CashHub::intentar_registrar(const std::string &puerto, int ssp)
         });
 
         v->signal_error.connect([this](const std::string &device_id, const std::string &error_msg)
-        {
-            signal_hub_error.emit(device_id, error_msg);
-        });
+                                { signal_hub_error.emit(device_id, error_msg); });
 
         v->pausar_sesion();
         {
@@ -169,8 +173,7 @@ std::vector<ffi::RouteRule> CashHub::rutas_default(const ValidadorUnit *val)
 
         reglas.push_back(ffi::RouteRule{
             .value_cents = lvl.value_cents,
-            .to_payout = es_payout
-        });
+            .to_payout = es_payout});
 
         CROW_LOG_DEBUG << "Cuadrando rutas: $" << lvl.value_pesos
                        << " (En recy: " << lvl.stored_in_payout
@@ -188,8 +191,7 @@ std::map<std::string, DeviceSnapshot> CashHub::obten_ultimo_snapshot_level() con
     {
         respuestas[u->property_device_id()] = DeviceSnapshot{
             .type = u->property_device_type(),
-            .levels = u->property_ultimo_cash_level()
-        };
+            .levels = u->property_ultimo_cash_level()};
     }
     return respuestas;
 }
@@ -242,7 +244,8 @@ void CashHub::inicia_for_all(const Conf &conf, const std::map<std::string, std::
 
                 for (const auto &item : nueva_lista)
                 {
-                    if (!item) continue;
+                    if (!item)
+                        continue;
                     for (const auto &lvl : snapshot_level)
                     {
                         if (lvl.value_pesos == item->m_denominacion)
@@ -303,6 +306,11 @@ void CashHub::detiene_for_all()
 
 void CashHub::inicia_poll_for_all()
 {
+    {
+        std::lock_guard<std::mutex> lock(m_entradas_mutex);
+        m_entradas_sesion.clear();
+    }
+
     std::lock_guard<std::mutex> lock(m_hub_mutex);
     for (auto &u : unidades)
         u->iniciar_polling();
@@ -310,33 +318,32 @@ void CashHub::inicia_poll_for_all()
 
 void CashHub::detiene_poll_for_all(size_t t_id)
 {
-    std::lock_guard<std::mutex> lock(m_hub_mutex);
-
-    std::vector<std::pair<ValidadorUnit *, std::vector<ffi::DenomLevel>>> snapshots_inicio;
-    snapshots_inicio.reserve(unidades.size());
-
-    for (auto &u : unidades)
+    std::vector<ValidadorUnit *> lista_unidades;
     {
-        snapshots_inicio.emplace_back(u.get(), u->property_ultimo_cash_level());
+        std::lock_guard<std::mutex> lock(m_hub_mutex);
+        lista_unidades.reserve(unidades.size());
+        for (auto &u : unidades)
+        {
+            if (u)
+                lista_unidades.push_back(u.get());
+        }
     }
 
-    for (auto &u : unidades)
-    {
+    for (auto *u : lista_unidades)
         u->detener_polling();
+
+    for (auto *u : lista_unidades)
+        u->get_nivel_actual();
+
+    std::map<uint32_t, uint32_t> entradas;
+    {
+        std::lock_guard<std::mutex> lock(m_entradas_mutex);
+        entradas.swap(m_entradas_sesion);
     }
 
-    for (auto &[u, snapshot_inicio] : snapshots_inicio)
+    if (t_id != NO_TX && !entradas.empty())
     {
-        auto snapshot_fin = u->get_nivel_actual();
-
-        if (t_id != NO_TX && !snapshot_inicio.empty() && !snapshot_fin.empty())
-        {
-            detalle.registrar_diferencias(t_id, snapshot_inicio, snapshot_fin);
-        }
-        else if (t_id != NO_TX)
-        {
-            CROW_LOG_ERROR << "Snapshot vacio al comparar niveles en unidad " << u->property_device_id();
-        }
+        detalle.registrar_entradas(static_cast<uint32_t>(t_id), entradas);
     }
 }
 
@@ -485,10 +492,26 @@ std::map<std::string, DeviceSnapshot> CashHub::obten_niveles_actuales_for_all()
     {
         respuestas[u->property_device_id()] = DeviceSnapshot{
             .type = u->property_device_type(),
-            .levels = u->get_nivel_actual()
-        };
+            .levels = u->get_nivel_actual()};
     }
     return respuestas;
+}
+
+bool CashHub::habilitar_denominaciones(
+    const std::string &device_id,
+    const std::vector<int32_t> &valores_centavos)
+{
+    std::lock_guard<std::mutex> lock(m_hub_mutex);
+    for (auto &u : unidades)
+    {
+        if (u && u->property_device_id() == device_id)
+        {
+            return u->habilitar_denominaciones(valores_centavos);
+        }
+    }
+
+    CROW_LOG_ERROR << "CashHub::habilitar_denominaciones: no se encontro validador " << device_id;
+    return false;
 }
 
 void CashHub::reiniciar_for_all()

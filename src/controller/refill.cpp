@@ -100,6 +100,26 @@ void Refill::on_cancela_retirada()
     cv_finalizado_.notify_one();
 }
 
+void Refill::actualizar_inhibiciones_billetes(const std::string &device_id)
+{
+    std::vector<int32_t> habilitados_centavos;
+    {
+        std::lock_guard<std::mutex> lock(mtx_data_);
+        for (const auto &b : billetes_)
+        {
+            if (b && b->m_cant_recy < b->m_nivel_inmo)
+            {
+                habilitados_centavos.push_back(static_cast<int32_t>(b->m_denominacion) * 100);
+            }
+        }
+    }
+
+    if (!hub_.habilitar_denominaciones(device_id, habilitados_centavos))
+    {
+        std::cerr << "[ERROR] No se pudieron actualizar inhibiciones en " << device_id << '\n';
+    }
+}
+
 void Refill::on_credit(const ffi::CashEvent &ev)
 {
     const std::string device_id(ev.device_id);
@@ -126,39 +146,31 @@ void Refill::on_credit(const ffi::CashEvent &ev)
 
     if (item_encontrado)
     {
-        if (item_encontrado->m_cant_recy < item_encontrado->m_nivel_inmo)
+        bool alcanzo_inmovilidad = false;
+
         {
-            hub_.aceptar_escrow(device_id);
+            std::lock_guard<std::mutex> lock(mtx_data_);
             item_encontrado->m_cant_recy++;
             item_encontrado->m_ingreso++;
-            t_log_->m_ingreso += credito;
-            log_.update_log(t_log_);
-            envia_mensaje_wb(type, item_encontrado);
+            alcanzo_inmovilidad = (!es_moneda && item_encontrado->m_cant_recy >= item_encontrado->m_nivel_inmo);
         }
-        else if (!es_moneda)
+
+        t_log_->m_ingreso += credito;
+        log_.update_log(t_log_);
+        envia_mensaje_wb(type, item_encontrado);
+
+        // Si el billete acaba de llegar a su nivel de inmovilidad, inhibir su canal en hardware
+        if (alcanzo_inmovilidad)
         {
-            if (!hub_.rechazar_escrow(device_id))
+            actualizar_inhibiciones_billetes(device_id);
+            adw::UiDispatcher::post([credito]()
             {
-                std::cerr << "[ERROR] No se pudo devolver billete de $" << credito << " en " << device_id << '\n';
                 Global::System::showNotify(
                     "Refill",
-                    ("No se pudo devolver el billete de $" + std::to_string(credito) + " en " + device_id).c_str(),
-                    "dialog-error");
-
-                item_encontrado->m_cant_alm++;
-                item_encontrado->m_ingreso++;
-                t_log_->m_ingreso += credito;
-                log_.update_log(t_log_);
-                envia_mensaje_wb(type, item_encontrado);
-            }
-        }
-        else
-        {
-            item_encontrado->m_cant_recy++;
-            item_encontrado->m_ingreso++;
-            t_log_->m_ingreso += credito;
-            log_.update_log(t_log_);
-            envia_mensaje_wb(type, item_encontrado);
+                    ("Nivel de inmovilidad alcanzado para $" + std::to_string(credito) +
+                     ". Canal inhibido durante el relleno.").c_str(),
+                    "dialog-information");
+            });
         }
 
         adw::UiDispatcher::post([this, es_moneda, idx_encontrado, item_encontrado]()
@@ -425,4 +437,23 @@ void Refill::on_wb_socket_message(IWebSocketConnection &conn, const std::string 
         deten();
         conn.send_text(R"({"status":"detenido"})");
     }
+}
+
+std::vector<ffi::RouteRule> Refill::construir_rutas_operacion()
+{
+    std::vector<ffi::RouteRule> rutas;
+    std::lock_guard<std::mutex> lock(mtx_data_);
+
+    for (const auto &b : billetes_)
+    {
+        if (!b)
+            continue;
+
+        ffi::RouteRule regla{};
+        regla.value_cents = static_cast<int32_t>(b->m_denominacion) * 100;
+        // true = Reciclador si falta stock; false = Casete si ya alcanzó inmovilidad
+        regla.to_payout = (b->m_cant_recy < b->m_nivel_inmo);
+        rutas.push_back(regla);
+    }
+    return rutas;
 }

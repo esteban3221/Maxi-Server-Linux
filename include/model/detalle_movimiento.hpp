@@ -62,6 +62,10 @@ public:
     void insertar_detalle_movimiento(uint32_t id_log, const std::shared_ptr<MDetalleMovimiento> &detalle);
     const std::shared_ptr<ResultMap> get_detalle_movimiento(uint32_t id_log);
 
+    void registrar_entradas(
+        uint32_t id_log,
+        const std::map<uint32_t, uint32_t> &entradas_por_denom);
+
     void registrar_diferencias(
         size_t t_id,
         const std::vector<ffi::DenomLevel> &inicial,

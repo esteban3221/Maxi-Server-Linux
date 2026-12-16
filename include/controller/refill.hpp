@@ -31,6 +31,7 @@ private:
     void reset_log(const Json &param);
     void on_cancela_retirada();
     void refresca_totales_ui();
+    void actualizar_inhibiciones_billetes(const std::string &device_id);
 
     void on_wb_socket_open(IWebSocketConnection &conn);
     void on_wb_socket_close(IWebSocketConnection &conn, const std::string &reason, uint16_t code);

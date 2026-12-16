@@ -115,6 +115,23 @@ bool ValidadorUnit::inicia_conecta(const std::vector<ffi::RouteRule> &rutas)
     }
 }
 
+bool ValidadorUnit::habilitar_denominaciones(const std::vector<int32_t> &valores_centavos)
+{
+    std::lock_guard<std::mutex> lock(mtx_comunicacion);
+
+    try
+    {
+        rust_unit->habilitar_denominaciones(
+            rust::Slice<const int32_t>(valores_centavos.data(), valores_centavos.size()));
+        return true;
+    }
+    catch (const std::exception &e)
+    {
+        std::cerr << "[ERROR] ValidadorUnit::habilitar_denominaciones: " << e.what() << '\n';
+        return false;
+    }
+}
+
 void ValidadorUnit::pausar_sesion()
 {
     detener_polling();

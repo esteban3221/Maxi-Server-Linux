@@ -1062,6 +1062,7 @@ struct RustEsspUnit final : public ::rust::Opaque {
   ::rust::Str get_serial_id() const noexcept;
   ::ffi::DeviceType get_device_type() const noexcept;
   void reiniciar();
+  void habilitar_denominaciones(::rust::Slice<::std::int32_t const> valores_centavos);
   ~RustEsspUnit() = delete;
 
 private:

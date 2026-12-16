@@ -80,4 +80,5 @@ public:
     bool rechazar_escrow();
     void limpiar_niveles_cashbox();
     bool iniciar_pago_por_canales(const std::vector<int32_t> &cantidades);
+    bool habilitar_denominaciones(const std::vector<int32_t> &valores_centavos);
 };

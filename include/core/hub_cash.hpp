@@ -40,6 +40,8 @@ private:
 
     bool intentar_registrar(const std::string &puerto, int ssp);
     std::vector<ffi::RouteRule> rutas_default(const ValidadorUnit *val);
+    std::mutex m_entradas_mutex;
+    std::map<uint32_t, uint32_t> m_entradas_sesion;
 
 public:
     CashHub(const CashHub &) = delete;
@@ -78,5 +80,6 @@ public:
     bool aceptar_escrow(const std::string &device_id);
     bool rechazar_escrow(const std::string &device_id);
     bool vaciar_dispositivo(const std::string &device_id, bool smart_empty);
+    bool habilitar_denominaciones(const std::string &device_id, const std::vector<int32_t> &valores_centavos);
     void limpiar_cashbox(const std::string &device_id);
 };

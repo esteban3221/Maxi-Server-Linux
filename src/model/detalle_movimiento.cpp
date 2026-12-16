@@ -24,6 +24,31 @@ const std::shared_ptr<ResultMap> DetalleMovimiento::get_detalle_movimiento(uint3
     return db.sqlite3->command("SELECT * FROM detalle_movimientos_dinero WHERE id_log = ?", id_log);
 }
 
+// detalle_movimiento.cpp
+void DetalleMovimiento::registrar_entradas(
+    uint32_t id_log,
+    const std::map<uint32_t, uint32_t> &entradas_por_denom)
+{
+    for (const auto &[denom, piezas] : entradas_por_denom)
+    {
+        if (denom == 0 || piezas == 0)
+            continue;
+
+        CROW_LOG_INFO << "Entrada registrada por crédito: " << piezas
+                      << " piezas de $" << denom << " (ID: " << id_log << ")";
+
+        this->insertar_detalle_movimiento(
+            id_log,
+            MDetalleMovimiento::create(
+                0,
+                id_log,
+                "entrada",
+                denom,
+                piezas,
+                DateTime::now_local()));
+    }
+}
+
 void DetalleMovimiento::registrar_diferencias(
     size_t t_id,
     const std::vector<ffi::DenomLevel> &inicial,
