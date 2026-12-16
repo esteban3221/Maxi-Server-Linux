@@ -57,4 +57,6 @@ private:
     std::condition_variable cv_finalizado_;
     std::mutex mtx_espera_;
     IWebSocketConnection *conn_ = nullptr;
+
+    std::vector<ffi::RouteRule> construir_rutas_operacion();
 };
